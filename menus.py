@@ -1,0 +1,87 @@
+
+"""Buyer and seller terminal menus."""
+
+from listings import browse_listings, create_listing, edit_listing
+from orders import place_order, view_orders
+
+
+def buyer_menu(account, store):
+    while True:
+        print("\n========== BUYER MENU ==========")
+        print(f"Logged in as: {account['name']}")
+        print("1. Browse Listings")
+        print("2. Place an Order")
+        print("3. View My Orders")
+        print("4. Send a Message")
+        print("5. Write a Review")
+        print("6. Open Support Case")
+        print("7. Log Out")
+        print("================================")
+
+        choice = input("Select an option (1-7): ").strip()
+
+        if choice == "1":
+            browse_listings(store)
+
+        elif choice == "2":
+            place_order(account, store)
+
+        elif choice == "3":
+            view_orders(account, store)
+
+        elif choice == "4":
+            print("\nMessaging system coming soon!")
+
+        elif choice == "5":
+            print("\nReview system coming soon!")
+
+        elif choice == "6":
+            print("\nSupport cases coming soon!")
+
+        elif choice == "7":
+            print("\nYou have logged out.")
+            return
+
+        else:
+            print("\nInvalid selection.")
+
+
+def seller_menu(account, store):
+    while True:
+        print("\n========== SELLER MENU ==========")
+        print(f"Logged in as: {account['name']}")
+        print("1. View My Listings")
+        print("2. Create a Listing")
+        print("3. Edit a Listing")
+        print("4. View Customer Orders")
+        print("5. Fulfill an Order")
+        print("6. View Messages")
+        print("7. Log Out")
+        print("=================================")
+
+        choice = input("Select an option (1-7): ").strip()
+
+        if choice == "1":
+            browse_listings(store, account["email"])
+
+        elif choice == "2":
+            create_listing(account, store)
+
+        elif choice == "3":
+            edit_listing(account, store)
+
+        elif choice == "4":
+            view_orders(account, store)
+
+        elif choice == "5":
+            print("\nOrder fulfillment coming soon!")
+
+        elif choice == "6":
+            print("\nMessages coming soon!")
+
+        elif choice == "7":
+            print("\nYou have logged out.")
+            return
+
+        else:
+            print("\nInvalid selection.")
