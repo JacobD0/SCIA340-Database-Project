@@ -8,8 +8,10 @@ class MarketplaceStore:
         self.listings = {}
         self.orders = {}
         self.conversations = {}
+        self.reviews = {}
 
         self.next_listing_id = 1
         self.next_order_id = 1
         self.next_conversation_id = 1
         self.next_message_id = 1
+        self.next_review_id = 1

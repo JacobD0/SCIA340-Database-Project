@@ -1,6 +1,6 @@
 
 """Buyer and seller terminal menus."""
-
+from reviews import reviews_menu, view_product_reviews
 from listings import browse_listings, create_listing, edit_listing
 from orders import place_order, view_orders, fulfill_order
 from messages import messages_menu
@@ -12,8 +12,8 @@ def buyer_menu(account, store):
         print("1. Browse Listings")
         print("2. Place an Order")
         print("3. View My Orders")
-        print("4. Send a Message")
-        print("5. Write a Review")
+        print("4. Messages")
+        print("5. Product Reviews")
         print("6. Open Support Case")
         print("7. Log Out")
         print("================================")
@@ -33,7 +33,7 @@ def buyer_menu(account, store):
             messages_menu(account, store)
 
         elif choice == "5":
-            print("\nReview system coming soon!")
+            reviews_menu(account, store)
 
         elif choice == "6":
             print("\nSupport cases coming soon!")
@@ -56,10 +56,11 @@ def seller_menu(account, store):
         print("4. View Customer Orders")
         print("5. Fulfill an Order")
         print("6. View Messages")
-        print("7. Log Out")
+        print("7. View Product Reviews")
+        print("8. Log Out")
         print("=================================")
 
-        choice = input("Select an option (1-7): ").strip()
+        choice = input("Select an option (1-8): ").strip()
 
         if choice == "1":
             browse_listings(store, account["email"])
@@ -79,6 +80,9 @@ def seller_menu(account, store):
         elif choice == "6":
             messages_menu(account, store)
         elif choice == "7":
+            view_product_reviews(store)
+
+        elif choice == "8":
             print("\nYou have logged out.")
             return
 
