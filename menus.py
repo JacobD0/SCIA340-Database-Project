@@ -2,8 +2,8 @@
 """Buyer and seller terminal menus."""
 
 from listings import browse_listings, create_listing, edit_listing
-from orders import place_order, view_orders
-
+from orders import place_order, view_orders, fulfill_order
+from messages import messages_menu
 
 def buyer_menu(account, store):
     while True:
@@ -30,7 +30,7 @@ def buyer_menu(account, store):
             view_orders(account, store)
 
         elif choice == "4":
-            print("\nMessaging system coming soon!")
+            messages_menu(account, store)
 
         elif choice == "5":
             print("\nReview system coming soon!")
@@ -74,11 +74,10 @@ def seller_menu(account, store):
             view_orders(account, store)
 
         elif choice == "5":
-            print("\nOrder fulfillment coming soon!")
+            fulfill_order(account, store)
 
         elif choice == "6":
-            print("\nMessages coming soon!")
-
+            messages_menu(account, store)
         elif choice == "7":
             print("\nYou have logged out.")
             return

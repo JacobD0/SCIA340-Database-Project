@@ -129,3 +129,86 @@ def view_orders(account, store):
         print("No orders found.")
 
     print("================================")
+
+
+# =========================
+# SELLER ORDER FULFILLMENT
+# =========================
+
+def fulfill_order(account, store):
+    # Only sellers can fulfill orders
+    if account["role"] != "seller":
+        print("Only sellers can fulfill orders.")
+        return
+
+    print("\n===== FULFILL AN ORDER =====")
+
+    # Show orders belonging to this seller
+    view_orders(account, store)
+
+    while True:
+        order_input = input(
+            "\nEnter Order ID (or 0 to cancel): "
+        ).strip()
+
+        if order_input == "0":
+            return
+
+        try:
+            order_id = int(order_input)
+
+        except ValueError:
+            print("Please enter a valid order ID.")
+            continue
+
+        order = store.orders.get(order_id)
+
+        # Prevent sellers from accessing other sellers' orders
+        if (
+            order is None
+            or order["seller_email"] != account["email"]
+        ):
+            print("Order not found or not assigned to you.")
+            continue
+
+        break
+
+    print("\n===== ORDER DETAILS =====")
+    print(f"Order ID: {order['id']}")
+    print(f"Product: {order['product_name']}")
+    print(f"Quantity: {order['quantity']}")
+    print(f"Current Status: {order['status']}")
+
+    # Enforce the correct order status progression
+    if order["status"] == "Placed":
+        next_status = "Shipped"
+
+    elif order["status"] == "Shipped":
+        next_status = "Delivered"
+
+    elif order["status"] == "Delivered":
+        print("\nThis order has already been delivered.")
+        return
+
+    else:
+        print("\nThis order cannot be updated.")
+        return
+
+    print(f"\nNext available status: {next_status}")
+
+    while True:
+        confirm = input(
+            f"Update order to {next_status}? (y/n): "
+        ).strip().lower()
+
+        if confirm == "y":
+            order["status"] = next_status
+            print(f"\nOrder #{order_id} updated to {next_status}!")
+            return
+
+        elif confirm == "n":
+            print("\nOrder update cancelled.")
+            return
+
+        else:
+            print("Please enter y or n.")

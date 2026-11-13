@@ -1,5 +1,5 @@
 
-"""Temporary in-memory data. PostgreSQL will replace this later."""
+"""Temporary in-memory storage for the marketplace."""
 
 
 class MarketplaceStore:
@@ -7,5 +7,9 @@ class MarketplaceStore:
         self.accounts = {}
         self.listings = {}
         self.orders = {}
+        self.conversations = {}
+
         self.next_listing_id = 1
         self.next_order_id = 1
+        self.next_conversation_id = 1
+        self.next_message_id = 1
