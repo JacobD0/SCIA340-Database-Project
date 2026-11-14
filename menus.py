@@ -1,14 +1,12 @@
 
 
-# =========================
-# IMPORTS
-# =========================
 
 from listings import browse_listings, create_listing, edit_listing
 from orders import place_order, view_orders, fulfill_order
 from messages import messages_menu
 from reviews import reviews_menu, view_product_reviews
 from support import support_menu
+from profiles import profiles_menu
 
 
 # =========================
@@ -25,10 +23,11 @@ def buyer_menu(account, store):
         print("4. Messages")
         print("5. Product Reviews")
         print("6. Support Cases")
-        print("7. Log Out")
+        print("7. My Profile")
+        print("8. Log Out")
         print("================================")
 
-        choice = input("Select an option (1-7): ").strip()
+        choice = input("Select an option (1-8): ").strip()
 
         if choice == "1":
             browse_listings(store)
@@ -49,11 +48,14 @@ def buyer_menu(account, store):
             support_menu(account, store)
 
         elif choice == "7":
+            profiles_menu(account, store)
+
+        elif choice == "8":
             print("\nYou have logged out.")
             return
 
         else:
-            print("\nInvalid selection. Please try again.")
+            print("\nInvalid selection.")
 
 
 # =========================
@@ -72,10 +74,11 @@ def seller_menu(account, store):
         print("6. Messages")
         print("7. View Product Reviews")
         print("8. Support Cases")
-        print("9. Log Out")
+        print("9. My Profile")
+        print("10. Log Out")
         print("=================================")
 
-        choice = input("Select an option (1-9): ").strip()
+        choice = input("Select an option (1-10): ").strip()
 
         if choice == "1":
             browse_listings(store, account["email"])
@@ -102,8 +105,11 @@ def seller_menu(account, store):
             support_menu(account, store)
 
         elif choice == "9":
+            profiles_menu(account, store)
+
+        elif choice == "10":
             print("\nYou have logged out.")
             return
 
         else:
-            print("\nInvalid selection. Please try again.")
+            print("\nInvalid selection.")

@@ -5,16 +5,15 @@ from accounts import login, register_account
 from listings import browse_listings
 from menus import buyer_menu, seller_menu
 from storage import MarketplaceStore
-
 from admin import setup_demo_admin, admin_menu
 from staff import support_staff_menu
 from audit import audit_menu
+from profiles import view_seller_profile
 
 
 def main():
     store = MarketplaceStore()
 
-    # Optional administrator setup for this local demo
     setup_demo_admin(store)
 
     while True:
@@ -22,10 +21,11 @@ def main():
         print("1. Log In")
         print("2. Register Account")
         print("3. Browse Listings")
-        print("4. Exit")
+        print("4. View Seller Public Profile")
+        print("5. Exit")
         print("=================================")
 
-        choice = input("Select an option (1-4): ").strip()
+        choice = input("Select an option (1-5): ").strip()
 
         if choice == "1":
             account = login(store)
@@ -59,6 +59,9 @@ def main():
             browse_listings(store)
 
         elif choice == "4":
+            view_seller_profile(store)
+
+        elif choice == "5":
             print("\nThank you for visiting!")
             break
 

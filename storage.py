@@ -11,6 +11,7 @@ class MarketplaceStore:
         self.reviews = {}
         self.support_cases = {}
         self.audit_events = []
+        self.profiles = {}
 
         self.next_listing_id = 1
         self.next_order_id = 1
@@ -18,3 +19,4 @@ class MarketplaceStore:
         self.next_message_id = 1
         self.next_review_id = 1
         self.next_case_id = 1
+        self.next_profile_id = 1
