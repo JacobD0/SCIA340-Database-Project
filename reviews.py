@@ -1,36 +1,36 @@
 
-"""Verified purchase reviews for completed marketplace orders."""
+"""Reviews for individual products in completed orders."""
 
 from datetime import datetime, timezone
 
 
 # =========================
-# REVIEW ELIGIBILITY
+# CHECK REVIEW ELIGIBILITY
 # =========================
 
-def can_review(account, order, store):
-    # Only buyers can submit reviews
+def can_review(account, order, item, store):
     if account["role"] != "buyer":
         return False
 
-    # Buyer must own the order
     if order["buyer_email"] != account["email"]:
         return False
 
-    # Order must be delivered
     if order["status"] != "Delivered":
         return False
 
-    # Prevent duplicate reviews for the same order
+    # Prevent duplicate reviews for this order item
     for review in store.reviews.values():
-        if review["order_id"] == order["id"]:
+        if (
+            review["order_id"] == order["id"]
+            and review["listing_id"] == item["listing_id"]
+        ):
             return False
 
     return True
 
 
 # =========================
-# WRITE A REVIEW
+# WRITE PRODUCT REVIEW
 # =========================
 
 def write_review(account, store):
@@ -39,48 +39,51 @@ def write_review(account, store):
         return
 
     print("\n===== WRITE A REVIEW =====")
-    print("Eligible completed orders:")
 
     eligible = []
 
+    # Find delivered products this buyer can review
     for order in store.orders.values():
-        if can_review(account, order, store):
-            eligible.append(order)
+        for item in order["items"]:
 
-            print("--------------------------------")
-            print(f"Order ID: {order['id']}")
-            print(f"Product: {order['product_name']}")
-            print(f"Status: {order['status']}")
+            if can_review(account, order, item, store):
+                eligible.append((order, item))
 
     if not eligible:
-        print("\nNo eligible orders available.")
-        print("You must receive a product before reviewing it.")
+        print("No delivered products available for review.")
         return
 
-    # Select the completed order
+    print("\nEligible Products:")
+
+    for number, (order, item) in enumerate(eligible, 1):
+        print(
+            f"{number}. Order #{order['id']} - "
+            f"{item['product_name']}"
+        )
+
+    # Select product
     while True:
         value = input(
-            "\nEnter Order ID (0 to cancel): "
+            "Select product to review (0 to cancel): "
         ).strip()
 
         if value == "0":
             return
 
         try:
-            order_id = int(value)
+            selection = int(value)
         except ValueError:
-            print("Enter a valid order ID.")
+            print("Enter a valid number.")
             continue
 
-        order = store.orders.get(order_id)
+        if 1 <= selection <= len(eligible):
+            break
 
-        if order is None or not can_review(account, order, store):
-            print("Order not found or not eligible for review.")
-            continue
+        print("Invalid selection.")
 
-        break
+    order, item = eligible[selection - 1]
 
-    # Select a rating
+    # Select rating
     while True:
         value = input("Rating (1-5): ").strip()
 
@@ -95,41 +98,39 @@ def write_review(account, store):
 
         print("Rating must be between 1 and 5.")
 
-    # Write review text
+    # Enter review
     while True:
         text = input(
             "Write your review (max 500 characters): "
         ).strip()
 
-        if not text:
-            print("Review cannot be empty.")
-            continue
-
-        if len(text) > 500:
-            print("Review must be 500 characters or less.")
-            continue
-
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
-            print("Review cannot contain control characters.")
+        if (
+            not text
+            or len(text) > 500
+            or any(
+                ord(ch) < 32 or ord(ch) == 127
+                for ch in text
+            )
+        ):
+            print("Enter 1-500 printable characters.")
             continue
 
         break
 
-    # Recheck eligibility before saving
-    if not can_review(account, order, store):
-        print("Order is no longer eligible for review.")
+    # Verify eligibility again before saving
+    if not can_review(account, order, item, store):
+        print("You cannot review this product.")
         return
 
     review_id = store.next_review_id
     store.next_review_id += 1
 
-    # Save review temporarily
     store.reviews[review_id] = {
         "id": review_id,
         "order_id": order["id"],
-        "listing_id": order["listing_id"],
+        "listing_id": item["listing_id"],
         "buyer_email": account["email"],
-        "product_name": order["product_name"],
+        "product_name": item["product_name"],
         "rating": rating,
         "text": text,
         "timestamp": datetime.now(
@@ -138,8 +139,7 @@ def write_review(account, store):
     }
 
     print("\nReview submitted successfully!")
-    print(f"Review ID: {review_id}")
-    print(f"Product: {order['product_name']}")
+    print(f"Product: {item['product_name']}")
     print(f"Rating: {rating}/5")
 
 
@@ -156,13 +156,12 @@ def view_product_reviews(store):
 
     for listing in store.listings.values():
         print(
-            f"ID: {listing['id']} | "
-            f"{listing['name']}"
+            f"ID: {listing['id']} | {listing['name']}"
         )
 
     while True:
         value = input(
-            "\nEnter Listing ID (0 to cancel): "
+            "Enter Listing ID (0 to cancel): "
         ).strip()
 
         if value == "0":
@@ -171,22 +170,22 @@ def view_product_reviews(store):
         try:
             listing_id = int(value)
         except ValueError:
-            print("Enter a valid listing ID.")
+            print("Enter a valid Listing ID.")
             continue
 
         listing = store.listings.get(listing_id)
 
-        if listing is None:
-            print("Listing not found.")
-            continue
+        if listing is not None:
+            break
 
-        break
+        print("Listing not found.")
 
-    product_reviews = []
-
-    for review in store.reviews.values():
-        if review["listing_id"] == listing_id:
-            product_reviews.append(review)
+    # Retrieve only reviews for the selected listing
+    product_reviews = [
+        review
+        for review in store.reviews.values()
+        if review["listing_id"] == listing_id
+    ]
 
     print(f"\n===== REVIEWS FOR {listing['name']} =====")
 
@@ -209,8 +208,6 @@ def view_product_reviews(store):
         print("Verified purchase")
         print(f"Date: {review['timestamp']}")
         print(f"Review: {review['text']}")
-
-    print("--------------------------------")
 
 
 # =========================
