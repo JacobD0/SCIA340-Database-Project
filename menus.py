@@ -1,9 +1,19 @@
 
-"""Buyer and seller terminal menus."""
-from reviews import reviews_menu, view_product_reviews
+
+# =========================
+# IMPORTS
+# =========================
+
 from listings import browse_listings, create_listing, edit_listing
 from orders import place_order, view_orders, fulfill_order
 from messages import messages_menu
+from reviews import reviews_menu, view_product_reviews
+from support import support_menu
+
+
+# =========================
+# BUYER MENU
+# =========================
 
 def buyer_menu(account, store):
     while True:
@@ -14,7 +24,7 @@ def buyer_menu(account, store):
         print("3. View My Orders")
         print("4. Messages")
         print("5. Product Reviews")
-        print("6. Open Support Case")
+        print("6. Support Cases")
         print("7. Log Out")
         print("================================")
 
@@ -36,15 +46,19 @@ def buyer_menu(account, store):
             reviews_menu(account, store)
 
         elif choice == "6":
-            print("\nSupport cases coming soon!")
+            support_menu(account, store)
 
         elif choice == "7":
             print("\nYou have logged out.")
             return
 
         else:
-            print("\nInvalid selection.")
+            print("\nInvalid selection. Please try again.")
 
+
+# =========================
+# SELLER MENU
+# =========================
 
 def seller_menu(account, store):
     while True:
@@ -55,12 +69,13 @@ def seller_menu(account, store):
         print("3. Edit a Listing")
         print("4. View Customer Orders")
         print("5. Fulfill an Order")
-        print("6. View Messages")
+        print("6. Messages")
         print("7. View Product Reviews")
-        print("8. Log Out")
+        print("8. Support Cases")
+        print("9. Log Out")
         print("=================================")
 
-        choice = input("Select an option (1-8): ").strip()
+        choice = input("Select an option (1-9): ").strip()
 
         if choice == "1":
             browse_listings(store, account["email"])
@@ -79,12 +94,16 @@ def seller_menu(account, store):
 
         elif choice == "6":
             messages_menu(account, store)
+
         elif choice == "7":
             view_product_reviews(store)
 
         elif choice == "8":
+            support_menu(account, store)
+
+        elif choice == "9":
             print("\nYou have logged out.")
             return
 
         else:
-            print("\nInvalid selection.")
+            print("\nInvalid selection. Please try again.")

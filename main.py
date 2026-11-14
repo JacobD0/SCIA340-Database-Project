@@ -6,9 +6,16 @@ from listings import browse_listings
 from menus import buyer_menu, seller_menu
 from storage import MarketplaceStore
 
+from admin import setup_demo_admin, admin_menu
+from staff import support_staff_menu
+from audit import audit_menu
+
 
 def main():
     store = MarketplaceStore()
+
+    # Optional administrator setup for this local demo
+    setup_demo_admin(store)
 
     while True:
         print("\n========== MARKETPLACE ==========")
@@ -24,11 +31,26 @@ def main():
             account = login(store)
 
             if account is not None:
-                if account["role"] == "buyer":
+                role = account["role"]
+
+                if role == "buyer":
                     buyer_menu(account, store)
 
-                elif account["role"] == "seller":
+                elif role == "seller":
                     seller_menu(account, store)
+
+                elif role == "support":
+                    support_staff_menu(account, store)
+
+                elif role == "admin":
+                    admin_menu(account, store)
+
+                elif role == "auditor":
+                    audit_menu(account, store)
+                    print("\nAuditor logged out.")
+
+                else:
+                    print("Unknown account role.")
 
         elif choice == "2":
             register_account(store)

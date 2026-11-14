@@ -117,6 +117,10 @@ def login(store):
                 entered_hash,
                 account["password_hash"]
             ):
+                if not account.get("active", True):
+                    print("\nThis account is disabled.")
+                    return None
+
                 print("\nLogin successful!")
                 print(f"Welcome back, {account['name']}!")
                 return account

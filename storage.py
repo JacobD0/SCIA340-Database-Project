@@ -9,9 +9,12 @@ class MarketplaceStore:
         self.orders = {}
         self.conversations = {}
         self.reviews = {}
+        self.support_cases = {}
+        self.audit_events = []
 
         self.next_listing_id = 1
         self.next_order_id = 1
         self.next_conversation_id = 1
         self.next_message_id = 1
         self.next_review_id = 1
+        self.next_case_id = 1
