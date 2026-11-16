@@ -9,6 +9,17 @@ from admin import setup_demo_admin, admin_menu
 from staff import support_staff_menu
 from audit import audit_menu
 from profiles import view_seller_profile
+import os
+import psycopg2
+from dotenv import load_dotenv
+
+load_dotenv()
+
+conn = psycopg2.connect(
+    os.getenv("DATABASE_URL")
+)
+
+print("Connected to Neon!")
 
 
 def main():
