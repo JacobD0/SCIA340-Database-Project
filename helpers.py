@@ -5,11 +5,11 @@ from decimal import Decimal, InvalidOperation
 
 
 CATEGORIES = {
-    "1": "Electronics",
-    "2": "Clothing",
-    "3": "Books",
-    "4": "Home & Garden",
-    "5": "Sports",
+    "1": "Books",
+    "2": "Home and Furniture",
+    "3": "Gaming",
+    "4": "Clothing",
+    "5": "Electronics",
 }
 
 
