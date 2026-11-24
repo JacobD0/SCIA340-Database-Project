@@ -26,7 +26,7 @@ def view_my_profile(account, store):
 
     print("\n--- PUBLIC INFORMATION ---")
     print(f"Profile ID: {profile['id']}")
-    print(f"Display Name: {profile['display_name']}")
+    print(f"Username: {profile['display_name']}")
     print(f"Bio: {profile['bio'] or 'Not set'}")
 
     print("\nYour private information is not shown "
@@ -50,7 +50,7 @@ def edit_my_profile(account, store):
 
     while True:
         print("\n===== EDIT PUBLIC PROFILE =====")
-        print("1. Change Display Name")
+        print("1. Change Username")
         print("2. Change Biography")
         print("3. Return to Profile Menu")
 

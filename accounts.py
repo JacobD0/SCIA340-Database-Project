@@ -4,89 +4,79 @@
 import hashlib
 import hmac
 import os
-from getpass import getpass
+import getpass
 
-
-# =========================
-# ACCOUNT REGISTRATION
-# =========================
 
 def register_account(store):
-    print("\n===== REGISTER ACCOUNT =====")
+    print("\n=== Create Marketplace Account ===")
 
-    # Get user's private name
-    while True:
-        name = input("Enter your name: ").strip()
+    # Collect private name
+    name = input("Enter your full name: ").strip()
 
-        if name:
-            break
+    while not name:
+        print("Name cannot be empty.")
+        name = input("Enter your full name: ").strip()
 
-        print("Name cannot be empty. Please try again.")
+    # Collect username
+    username = input("Choose a username: ").strip()
 
-    # Get email address
-    while True:
+    while not username:
+        print("Username cannot be empty.")
+        username = input("Choose a username: ").strip()
+
+    # Check whether username is already taken
+    while any(
+        profile["username"].lower() == username.lower()
+        for profile in store.profiles.values()
+    ):
+        print("That username is already taken.")
+        username = input("Choose another username: ").strip()
+
+        while not username:
+            print("Username cannot be empty.")
+            username = input("Choose a username: ").strip()
+
+    # Collect email
+    email = input("Enter your email: ").strip().lower()
+
+    while "@" not in email or "." not in email.split("@")[-1]:
+        print("Please enter a valid email address.")
         email = input("Enter your email: ").strip().lower()
-        parts = email.split("@")
 
-        if (
-            len(parts) != 2
-            or not parts[0]
-            or not parts[1]
-            or "." not in parts[1]
-            or parts[1].startswith(".")
-            or parts[1].endswith(".")
-            or any(character.isspace() for character in email)
-        ):
-            print("Invalid email. Please try again.")
+    while email in store.accounts:
+        print("An account with that email already exists.")
+        email = input("Enter another email: ").strip().lower()
 
-        elif email in store.accounts:
-            print("This email is already registered.")
+    # Collect account type
+    print("\nAccount types:")
+    print("1. Buyer")
+    print("2. Seller")
 
-        else:
-            break
+    role = input("Choose account type (1 or 2): ").strip()
 
-    # Select account type
-    # Users cannot register as admin, support, or auditor
-    while True:
-        print("\nSelect account type:")
-        print("1. Buyer")
-        print("2. Seller")
+    while role not in ("1", "2"):
+        print("Invalid selection.")
+        role = input("Choose account type (1 or 2): ").strip()
 
-        choice = input("Select an option (1-2): ").strip()
+    role = "buyer" if role == "1" else "seller"
 
-        if choice == "1":
-            role = "buyer"
-            break
+    # Collect password
+    password = getpass.getpass("Create a password (minimum 12 characters): ")
 
-        elif choice == "2":
-            role = "seller"
-            break
+    while len(password) < 12:
+        print("Password must be at least 12 characters.")
+        password = getpass.getpass("Create a password: ")
 
-        else:
-            print("Invalid selection. Please try again.")
+    confirm_password = getpass.getpass("Confirm your password: ")
 
-    # Create password
-    while True:
-        password = getpass("Create a password: ")
+    while password != confirm_password:
+        print("Passwords do not match. Try again.")
+        password = getpass.getpass("Create a password: ")
+        confirm_password = getpass.getpass("Confirm your password: ")
 
-        if len(password) < 12:
-            print("\nPassword must be at least 12 characters.")
-            print("Please try again.\n")
-            continue
-
-        confirm = getpass("Confirm password: ")
-
-        if password != confirm:
-            print("\nPasswords do not match.")
-            print("Please try again.\n")
-            continue
-
-        break
-
-    # Generate random salt
+    # Hash password using PBKDF2
     salt = os.urandom(16)
 
-    # Hash password securely
     password_hash = hashlib.pbkdf2_hmac(
         "sha256",
         password.encode("utf-8"),
@@ -94,10 +84,7 @@ def register_account(store):
         600000
     )
 
-    # =========================
-    # STORE PRIVATE ACCOUNT
-    # =========================
-
+    # Store account
     store.accounts[email] = {
         "name": name,
         "email": email,
@@ -107,80 +94,63 @@ def register_account(store):
         "active": True
     }
 
-    # =========================
-    # CREATE PUBLIC PROFILE
-    # =========================
-
+    # Generate profile
     profile_id = store.next_profile_id
     store.next_profile_id += 1
 
     store.profiles[email] = {
         "id": profile_id,
-        "display_name": f"Marketplace Member {profile_id}",
+        "username": username,
+        "display_name": username,
         "bio": ""
     }
 
-    # Registration successful
     print("\nAccount created successfully!")
-    print(f"Welcome, {name}!")
-    print(f"Account type: {role.capitalize()}")
-
-    print("\nYour public profile has been created.")
+    print(f"Private Name: {name}")
+    print(f"Username: {username}")
+    print(f"Email: {email}")
+    print(f"Account Type: {role.capitalize()}")
     print(f"Profile ID: {profile_id}")
-    print(f"Public Name: Marketplace Member {profile_id}")
-    print("You can customize your public profile after logging in.")
 
-
-# =========================
-# ACCOUNT LOGIN
-# =========================
 
 def login(store):
-    print("\n===== LOG IN =====")
+    print("\n=== Marketplace Login ===")
 
-    while True:
-        email = input(
-            "Enter email (or 0 to return): "
-        ).strip().lower()
+    email = input("Enter your email: ").strip().lower()
+    password = getpass.getpass("Enter your password: ")
 
-        if email == "0":
-            return None
+    account = store.accounts.get(email)
 
-        password = getpass("Enter password: ")
+    if account is None:
+        print("Invalid email or password.")
+        return None
 
-        # Look up existing account
-        account = store.accounts.get(email)
+    # Recalculate password hash
+    attempted_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        account["salt"],
+        600000
+    )
 
-        if account is not None:
+    # Compare password hashes safely
+    if not hmac.compare_digest(
+        attempted_hash,
+        account["password_hash"]
+    ):
+        print("Invalid email or password.")
+        return None
 
-            # Hash entered password using stored salt
-            entered_hash = hashlib.pbkdf2_hmac(
-                "sha256",
-                password.encode("utf-8"),
-                account["salt"],
-                600000
-            )
+    # Check account status
+    if not account["active"]:
+        print("This account has been suspended or deactivated.")
+        return None
 
-            # Compare entered hash against stored hash
-            if hmac.compare_digest(
-                entered_hash,
-                account["password_hash"]
-            ):
+    print("\nLogin successful!")
 
-                # Check if administrator disabled account
-                if not account.get("active", True):
-                    print("\nThis account is disabled.")
-                    print("Please contact support.")
-                    return None
+    profile = store.profiles.get(email)
 
-                # Successful login
-                print("\nLogin successful!")
-                print(f"Welcome back, {account['name']}!")
-                print(f"Account type: {account['role'].capitalize()}")
+    if profile:
+        print(f"Welcome, {profile['display_name']}!")
 
-                return account
-
-        # Invalid login
-        print("\nIncorrect email or password.")
-        print("Please try again.\n")
-
+    return account
