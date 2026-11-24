@@ -2,7 +2,7 @@
 """Marketplace support cases with reporter-only access."""
 
 from datetime import datetime, timezone
-
+from orders import refresh_orders
 
 CASE_CATEGORIES = {
     "1": "Order Not Received",
@@ -23,6 +23,10 @@ def can_access_case(account, case):
 
 def get_my_orders(account, store):
     """Find orders involving the signed-in account."""
+   
+    if not refresh_orders(account, store):
+        return []
+  
     my_orders = []
 
     for order in store.orders.values():

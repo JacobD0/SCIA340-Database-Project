@@ -5,6 +5,7 @@
 # =========================
 # VIEW MY PROFILE
 # =========================
+from listings import refresh_listings
 
 def view_my_profile(account, store):
     if account["role"] not in ("buyer", "seller"):
@@ -107,6 +108,8 @@ def edit_my_profile(account, store):
 # =========================
 
 def view_seller_profile(store):
+    if not refresh_listings(store):
+        return
     print("\n===== PUBLIC SELLER PROFILES =====")
 
     if not store.listings:

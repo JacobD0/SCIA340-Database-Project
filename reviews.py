@@ -2,7 +2,8 @@
 """Reviews for individual products in completed orders."""
 
 from datetime import datetime, timezone
-
+from orders import refresh_orders
+from listings import refresh_listings
 
 # =========================
 # CHECK REVIEW ELIGIBILITY
@@ -36,6 +37,8 @@ def can_review(account, order, item, store):
 def write_review(account, store):
     if account["role"] != "buyer":
         print("Only buyers can write reviews.")
+        return
+    if not refresh_orders(account, store):
         return
 
     print("\n===== WRITE A REVIEW =====")
@@ -148,6 +151,9 @@ def write_review(account, store):
 # =========================
 
 def view_product_reviews(store):
+
+    if not refresh_listings(store):
+        return
     print("\n===== VIEW PRODUCT REVIEWS =====")
 
     if not store.listings:
@@ -184,7 +190,8 @@ def view_product_reviews(store):
     product_reviews = [
         review
         for review in store.reviews.values()
-        if review["listing_id"] == listing_id
+        if review["listing_id"] == listing["database_id"]
+    
     ]
 
     print(f"\n===== REVIEWS FOR {listing['name']} =====")

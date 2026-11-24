@@ -12,7 +12,9 @@ class MarketplaceStore:
         self.support_cases = {}
         self.audit_events = []
         self.profiles = {}
+        self.order_menu_ids = {}
 
+        self.next_order_menu_id = 1
         self.next_listing_id = 1
         self.next_order_id = 1
         self.next_conversation_id = 1

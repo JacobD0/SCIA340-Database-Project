@@ -1,6 +1,8 @@
 
 """Start the marketplace CLI with: python main.py"""
 
+import psycopg2
+
 from accounts import login, register_account
 from listings import browse_listings
 from menus import buyer_menu, seller_menu
@@ -9,22 +11,26 @@ from admin import setup_demo_admin, admin_menu
 from staff import support_staff_menu
 from audit import audit_menu
 from profiles import view_seller_profile
-import os
-import psycopg2
-from dotenv import load_dotenv
-
-load_dotenv()
-
-conn = psycopg2.connect(
-    os.getenv("DATABASE_URL")
-)
-
-print("Connected to Neon!")
+from database import test_connection
 
 
 def main():
+    # Verify Neon is accessible
+    try:
+        if not test_connection():
+            print("Neon connection check failed.")
+            return
+
+        print("\nConnected to Neon successfully!")
+
+    except (psycopg2.Error, RuntimeError):
+        print("\nCould not connect to Neon.")
+        print("Check your .env file and database connection.")
+        return
+
     store = MarketplaceStore()
 
+    # Temporary local demo administrator
     setup_demo_admin(store)
 
     while True:
