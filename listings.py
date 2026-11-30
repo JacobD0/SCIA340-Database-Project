@@ -12,23 +12,23 @@ from helpers import ask_price, ask_quantity
 # LOAD LISTINGS FROM NEON
 # =========================
 
-def refresh_listings(store):
+def refresh_listings(store, user_id):
     try:
-        with database_connection() as conn:
+        with database_connection(user_id=user_id) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     SELECT
                         l.listing_id::text,
                         l.seller_id::text,
-                        u.email,
+                        p.username,
                         l.title,
                         COALESCE(l.description, ''),
                         c.category_name,
                         l.price,
                         l.quantity
                     FROM public.listings AS l
-                    JOIN public.users AS u
-                        ON u.user_id = l.seller_id
+                    JOIN public.profiles AS p
+                        ON p.user_id = l.seller_id
                     JOIN public.categories AS c
                         ON c.category_id = l.category_id
                     WHERE l.listing_status = 'active'
@@ -41,7 +41,6 @@ def refresh_listings(store):
         print("Unable to load listings from Neon.")
         return False
 
-    # Temporary menu numbers mapped to permanent UUIDs
     store.listings = {}
 
     for number, row in enumerate(rows, start=1):
@@ -49,7 +48,7 @@ def refresh_listings(store):
             "id": number,
             "database_id": row[0],
             "seller_id": row[1],
-            "seller_email": row[2],
+            "seller_username": row[2],
             "name": row[3],
             "description": row[4],
             "category": row[5],
@@ -64,9 +63,9 @@ def refresh_listings(store):
 # LOAD APPROVED CATEGORIES
 # =========================
 
-def choose_database_category():
+def choose_database_category(user_id):
     try:
-        with database_connection() as conn:
+        with database_connection(user_id=user_id) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     SELECT category_id::text, category_name
@@ -112,8 +111,8 @@ def choose_database_category():
 # BROWSE PRODUCT LISTINGS
 # =========================
 
-def browse_listings(store, seller_email=None):
-    if not refresh_listings(store):
+def browse_listings(account, store):
+    if not refresh_listings(store, account["user_id"]):
         return False
 
     print("\n========== PRODUCT LISTINGS ==========")
@@ -121,16 +120,12 @@ def browse_listings(store, seller_email=None):
     found = False
 
     for listing in store.listings.values():
-
-        if seller_email is not None:
-            if listing["seller_email"] != seller_email:
-                continue
-
         found = True
 
         print("--------------------------------------")
         print(f"Listing ID: {listing['id']}")
         print(f"Product: {listing['name']}")
+        print(f"Seller: {listing['seller_username']}")
         print(f"Description: {listing['description']}")
         print(f"Category: {listing['category']}")
         print(f"Price: ${listing['price']:.2f}")
@@ -155,7 +150,9 @@ def create_listing(account, store):
         print("Only active sellers can create listings.")
         return
 
-    if not account.get("user_id"):
+    user_id = account.get("user_id")
+
+    if not user_id:
         print("Seller account must be stored in Neon first.")
         return
 
@@ -177,7 +174,7 @@ def create_listing(account, store):
 
         print("Description must be 1-500 characters.")
 
-    category_id = choose_database_category()
+    category_id = choose_database_category(user_id)
 
     if category_id is None:
         return
@@ -190,7 +187,7 @@ def create_listing(account, store):
     )
 
     try:
-        with database_connection() as conn:
+        with database_connection(user_id=user_id) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     INSERT INTO public.listings (
@@ -211,7 +208,7 @@ def create_listing(account, store):
                     )
                     RETURNING listing_id::text
                 """, (
-                    account["user_id"],
+                    user_id,
                     category_id,
                     name,
                     description,
@@ -235,8 +232,7 @@ def create_listing(account, store):
     print(f"Price: ${price:.2f}")
     print(f"Quantity: {quantity}")
 
-    # Reload the listings to find the displayed menu number
-    if refresh_listings(store):
+    if refresh_listings(store, user_id):
         for listing in store.listings.values():
             if listing["database_id"] == new_uuid:
                 print(f"Listing ID: {listing['id']}")
@@ -255,13 +251,15 @@ def edit_listing(account, store):
         print("Only active sellers can edit listings.")
         return
 
-    if not account.get("user_id"):
+    user_id = account.get("user_id")
+
+    if not user_id:
         print("Seller account must be stored in Neon first.")
         return
 
     print("\n===== EDIT PRODUCT LISTING =====")
 
-    if not browse_listings(store, account["email"]):
+    if not browse_listings(account, store):
         return
 
     while True:
@@ -283,7 +281,7 @@ def edit_listing(account, store):
 
         if (
             listing is None
-            or listing["seller_id"] != account["user_id"]
+            or listing["seller_id"] != user_id
         ):
             print("Listing not found or not owned by you.")
             continue
@@ -305,7 +303,6 @@ def edit_listing(account, store):
         if choice == "6":
             return
 
-        # Only fixed, approved database columns can be changed
         columns = {
             "1": ("title", "name"),
             "2": ("description", "description"),
@@ -332,7 +329,7 @@ def edit_listing(account, store):
                 print(f"Enter 1-{maximum} characters.")
 
         elif choice == "3":
-            new_value = choose_database_category()
+            new_value = choose_database_category(user_id)
 
             if new_value is None:
                 continue
@@ -346,7 +343,6 @@ def edit_listing(account, store):
                 minimum=0
             )
 
-        # Safely construct SQL with an allowlisted identifier
         query = sql.SQL("""
             UPDATE public.listings
             SET {column} = %s
@@ -359,14 +355,14 @@ def edit_listing(account, store):
         )
 
         try:
-            with database_connection() as conn:
+            with database_connection(user_id=user_id) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         query,
                         (
                             new_value,
                             listing["database_id"],
-                            account["user_id"]
+                            user_id
                         )
                     )
 
@@ -388,7 +384,7 @@ def edit_listing(account, store):
         if choice == "3":
             old_uuid = listing["database_id"]
 
-            if not refresh_listings(store):
+            if not refresh_listings(store, user_id):
                 return
 
             listing = next(
