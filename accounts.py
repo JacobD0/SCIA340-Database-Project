@@ -76,12 +76,13 @@ def register_account(store):
                     cur.execute(
                         """
                         SELECT 1
-                        FROM profiles
+                        FROM public.profiles
                         WHERE LOWER(username) = LOWER(%s)
                         LIMIT 1
                         """,
                         (username,)
                     )
+
                     exists = cur.fetchone()
 
         except (psycopg2.Error, RuntimeError):
@@ -94,7 +95,7 @@ def register_account(store):
 
         break
 
-    # Collect email and check Neon
+    # Collect email
     while True:
         email = input("Enter your email: ").strip().lower()
         parts = email.split("@")
@@ -115,28 +116,8 @@ def register_account(store):
             print("That email is already in use.")
             continue
 
-        try:
-            with database_connection() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT 1
-                        FROM users
-                        WHERE LOWER(email) = %s
-                        LIMIT 1
-                        """,
-                        (email,)
-                    )
-                    exists = cur.fetchone()
-
-        except (psycopg2.Error, RuntimeError):
-            print("Could not check email in Neon.")
-            return
-
-        if exists:
-            print("An account with that email already exists.")
-            continue
-
+        # Email uniqueness is enforced by the database.
+        # We no longer query the protected users table directly.
         break
 
     # Collect account type
@@ -183,77 +164,58 @@ def register_account(store):
     salt = os.urandom(16)
     password_hash = hash_password(password, salt)
 
-    # Generate UUIDs matching the database schema
+    # Generate UUIDs
     user_id = str(uuid.uuid4())
     profile_id = str(uuid.uuid4())
 
     # =========================
-    # SAVE ACCOUNT AND PROFILE
+    # SAVE ACCOUNT USING SQL FUNCTION
     # =========================
 
     try:
         with database_connection() as conn:
             with conn.cursor() as cur:
 
-                # Insert private account
                 cur.execute(
                     """
-                    INSERT INTO users (
-                        user_id,
-                        email,
-                        password_hash,
-                        password_salt,
-                        account_status,
-                        created_at,
-                        account_type,
-                        private_name
-                    )
-                    VALUES (
-                        %s, %s, %s, %s,
-                        %s, NOW(), %s, %s
-                    )
+                    SELECT user_id, profile_id
+                    FROM public.register_marketplace_user(
+                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s
+                    );
                     """,
                     (
                         user_id,
+                        profile_id,
                         email,
                         password_hash.hex(),
                         psycopg2.Binary(salt),
-                        "active",
                         role,
-                        name
-                    )
-                )
-
-                # Insert public profile
-                cur.execute(
-                    """
-                    INSERT INTO profiles (
-                        profile_id,
-                        user_id,
-                        username,
-                        display_name,
-                        bio,
-                        created_at
-                    )
-                    VALUES (
-                        %s, %s, %s, %s,
-                        %s, NOW()
-                    )
-                    """,
-                    (
-                        profile_id,
-                        user_id,
+                        name,
                         username,
                         username,
                         ""
                     )
                 )
 
-    
+                result = cur.fetchone()
+
+                if result is None:
+                    raise RuntimeError(
+                        "Registration function returned no result."
+                    )
+
+                user_id = str(result[0])
+                profile_id = str(result[1])
+
     except psycopg2.IntegrityError as error:
         print("\nDatabase rejected registration.")
-        print("SQLSTATE:", error.pgcode)
-        print("Constraint:", error.diag.constraint_name)
+
+        if error.diag.constraint_name:
+            print("Constraint:", error.diag.constraint_name)
+        else:
+            print("The email or username may already be in use.")
+
         return
 
     except psycopg2.Error as error:
@@ -262,10 +224,9 @@ def register_account(store):
         print("Error type:", type(error).__name__)
         return
 
-    except RuntimeError:
-        print("\nDatabase configuration error.")
+    except RuntimeError as error:
+        print("\nRegistration error:", error)
         return
-
 
     # Keep temporary compatibility with existing CLI modules
     store.accounts[email] = {
@@ -332,46 +293,19 @@ def login(store):
             print("Invalid email or password.")
             continue
 
-        # Retrieve registered account from Neon
+        # Retrieve account and profile using restricted SQL function
         try:
             with database_connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
-                        SELECT
-                            user_id,
-                            email,
-                            password_hash,
-                            password_salt,
-                            account_type,
-                            account_status,
-                            private_name
-                        FROM users
-                        WHERE LOWER(email) = %s
-                        LIMIT 1
+                        SELECT *
+                        FROM public.get_login_account(%s);
                         """,
                         (email,)
                     )
 
                     row = cur.fetchone()
-
-                    profile = None
-
-                    if row is not None:
-                        cur.execute(
-                            """
-                            SELECT
-                                profile_id,
-                                username,
-                                display_name,
-                                bio
-                            FROM profiles
-                            WHERE user_id = %s
-                            """,
-                            (str(row[0]),)
-                        )
-
-                        profile = cur.fetchone()
 
         except (psycopg2.Error, RuntimeError):
             print("Could not check login with Neon.")
@@ -388,7 +322,11 @@ def login(store):
             salt,
             role,
             status,
-            private_name
+            private_name,
+            profile_id,
+            username,
+            display_name,
+            bio
         ) = row
 
         # Verify password against Neon record
@@ -398,6 +336,7 @@ def login(store):
             print("Invalid email or password.")
             continue
 
+        # Check account status
         if str(status).lower() != "active":
             print("This account is suspended or deactivated.")
             return None
@@ -421,18 +360,18 @@ def login(store):
         # Temporary compatibility for remaining features
         store.accounts[db_email] = account
 
-        if profile is not None:
+        if profile_id is not None:
             store.profiles[db_email] = {
-                "id": str(profile[0]),
-                "username": profile[1],
-                "display_name": profile[2],
-                "bio": profile[3] or ""
+                "id": str(profile_id),
+                "username": username,
+                "display_name": display_name,
+                "bio": bio or ""
             }
 
         print("\nLogin successful!")
 
-        if profile is not None:
-            print(f"Welcome, {profile[2]}!")
+        if display_name:
+            print(f"Welcome, {display_name}!")
         else:
             print(f"Welcome, {account['name']}!")
 
