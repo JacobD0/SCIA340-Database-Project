@@ -1,33 +1,49 @@
 
 """Reviews for individual products in completed orders."""
 
-from datetime import datetime, timezone
-from orders import refresh_orders
+import psycopg2
+
+from database import database_connection
 from listings import refresh_listings
+
 
 # =========================
 # CHECK REVIEW ELIGIBILITY
 # =========================
 
-def can_review(account, order, item, store):
-    if account["role"] != "buyer":
-        return False
+def get_eligible_items(user_id):
+    """Return completed order items that have not been reviewed."""
 
-    if order["buyer_email"] != account["email"]:
-        return False
+    try:
+        with database_connection(user_id=user_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT
+                        oi.order_item_id::text,
+                        oi.order_id::text,
+                        oi.listing_id::text,
+                        oi.seller_id::text,
+                        l.title
+                    FROM public.order_items AS oi
+                    JOIN public.orders AS o
+                        ON o.order_id = oi.order_id
+                    JOIN public.listings AS l
+                        ON l.listing_id = oi.listing_id
+                    WHERE o.buyer_id = %s::uuid
+                      AND o.order_status = 'completed'
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM public.reviews AS r
+                          WHERE r.order_item_id = oi.order_item_id
+                      )
+                    ORDER BY o.created_at DESC
+                """, (user_id,))
 
-    if order["status"] != "Delivered":
-        return False
+                return cur.fetchall()
 
-    # Prevent duplicate reviews for this order item
-    for review in store.reviews.values():
-        if (
-            review["order_id"] == order["id"]
-            and review["listing_id"] == item["listing_id"]
-        ):
-            return False
-
-    return True
+    except (psycopg2.Error, RuntimeError):
+        print("Unable to load eligible products from Neon.")
+        return None
 
 
 # =========================
@@ -35,36 +51,31 @@ def can_review(account, order, item, store):
 # =========================
 
 def write_review(account, store):
-    if account["role"] != "buyer":
+    if account.get("role") != "buyer":
         print("Only buyers can write reviews.")
         return
-    if not refresh_orders(account, store):
+
+    user_id = account.get("user_id")
+
+    if not user_id:
+        print("Buyer account must be stored in Neon first.")
+        return
+
+    eligible = get_eligible_items(user_id)
+
+    if eligible is None:
+        return
+
+    if not eligible:
+        print("\nNo completed products available for review.")
         return
 
     print("\n===== WRITE A REVIEW =====")
-
-    eligible = []
-
-    # Find delivered products this buyer can review
-    for order in store.orders.values():
-        for item in order["items"]:
-
-            if can_review(account, order, item, store):
-                eligible.append((order, item))
-
-    if not eligible:
-        print("No delivered products available for review.")
-        return
-
     print("\nEligible Products:")
 
-    for number, (order, item) in enumerate(eligible, 1):
-        print(
-            f"{number}. Order #{order['id']} - "
-            f"{item['product_name']}"
-        )
+    for number, item in enumerate(eligible, 1):
+        print(f"{number}. {item[4]} (Order #{item[1]})")
 
-    # Select product
     while True:
         value = input(
             "Select product to review (0 to cancel): "
@@ -84,7 +95,9 @@ def write_review(account, store):
 
         print("Invalid selection.")
 
-    order, item = eligible[selection - 1]
+    order_item_id, order_id, listing_id, seller_id, product_name = (
+        eligible[selection - 1]
+    )
 
     # Select rating
     while True:
@@ -101,18 +114,18 @@ def write_review(account, store):
 
         print("Rating must be between 1 and 5.")
 
-    # Enter review
+    # Enter review text
     while True:
-        text = input(
+        review_text = input(
             "Write your review (max 500 characters): "
         ).strip()
 
         if (
-            not text
-            or len(text) > 500
+            not review_text
+            or len(review_text) > 500
             or any(
                 ord(ch) < 32 or ord(ch) == 127
-                for ch in text
+                for ch in review_text
             )
         ):
             print("Enter 1-500 printable characters.")
@@ -121,28 +134,60 @@ def write_review(account, store):
         break
 
     # Verify eligibility again before saving
-    if not can_review(account, order, item, store):
-        print("You cannot review this product.")
+    try:
+        with database_connection(user_id=user_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO public.reviews (
+                        order_item_id,
+                        buyer_id,
+                        seller_id,
+                        rating,
+                        review_text
+                    )
+                    SELECT
+                        oi.order_item_id,
+                        o.buyer_id,
+                        oi.seller_id,
+                        %s,
+                        %s
+                    FROM public.order_items AS oi
+                    JOIN public.orders AS o
+                        ON o.order_id = oi.order_id
+                    WHERE oi.order_item_id = %s::uuid
+                      AND o.buyer_id = %s::uuid
+                      AND o.order_status = 'completed'
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM public.reviews AS r
+                          WHERE r.order_item_id = oi.order_item_id
+                      )
+                    ON CONFLICT (order_item_id) DO NOTHING
+                """, (
+                    rating,
+                    review_text,
+                    order_item_id,
+                    user_id
+                ))
+
+                saved = cur.rowcount
+
+    except psycopg2.IntegrityError as error:
+        print("\nNeon rejected the review.")
+        print("Constraint:", error.diag.constraint_name)
         return
 
-    review_id = store.next_review_id
-    store.next_review_id += 1
+    except (psycopg2.Error, RuntimeError) as error:
+        print("\nUnable to save the review to Neon.")
+        print("Database error:", error)
+        return
 
-    store.reviews[review_id] = {
-        "id": review_id,
-        "order_id": order["id"],
-        "listing_id": item["listing_id"],
-        "buyer_email": account["email"],
-        "product_name": item["product_name"],
-        "rating": rating,
-        "text": text,
-        "timestamp": datetime.now(
-            timezone.utc
-        ).strftime("%Y-%m-%d %H:%M:%S UTC")
-    }
+    if saved == 0:
+        print("\nThis product is no longer eligible for review.")
+        return
 
     print("\nReview submitted successfully!")
-    print(f"Product: {item['product_name']}")
+    print(f"Product: {product_name}")
     print(f"Rating: {rating}/5")
 
 
@@ -150,10 +195,16 @@ def write_review(account, store):
 # VIEW PRODUCT REVIEWS
 # =========================
 
-def view_product_reviews(store):
+def view_product_reviews(account, store):
+    user_id = account.get("user_id")
 
-    if not refresh_listings(store):
+    if not user_id:
+        print("Account must be stored in Neon first.")
         return
+
+    if not refresh_listings(store, user_id):
+        return
+
     print("\n===== VIEW PRODUCT REVIEWS =====")
 
     if not store.listings:
@@ -174,25 +225,42 @@ def view_product_reviews(store):
             return
 
         try:
-            listing_id = int(value)
+            listing_number = int(value)
         except ValueError:
             print("Enter a valid Listing ID.")
             continue
 
-        listing = store.listings.get(listing_id)
+        listing = store.listings.get(listing_number)
 
         if listing is not None:
             break
 
         print("Listing not found.")
 
-    # Retrieve only reviews for the selected listing
-    product_reviews = [
-        review
-        for review in store.reviews.values()
-        if review["listing_id"] == listing["database_id"]
-    
-    ]
+    try:
+        with database_connection(user_id=user_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT
+                        r.rating,
+                        r.review_text,
+                        r.created_at,
+                        COALESCE(p.username, 'Buyer')
+                    FROM public.reviews AS r
+                    JOIN public.order_items AS oi
+                        ON oi.order_item_id = r.order_item_id
+                    LEFT JOIN public.profiles AS p
+                        ON p.user_id = r.buyer_id
+                    WHERE oi.listing_id = %s::uuid
+                    ORDER BY r.created_at DESC
+                """, (listing["database_id"],))
+
+                product_reviews = cur.fetchall()
+
+    except (psycopg2.Error, RuntimeError) as error:
+        print("\nUnable to load product reviews from Neon.")
+        print("Database error:", error)
+        return
 
     print(f"\n===== REVIEWS FOR {listing['name']} =====")
 
@@ -201,7 +269,7 @@ def view_product_reviews(store):
         return
 
     total_rating = sum(
-        review["rating"] for review in product_reviews
+        review[0] for review in product_reviews
     )
 
     average = total_rating / len(product_reviews)
@@ -209,12 +277,13 @@ def view_product_reviews(store):
     print(f"Average Rating: {average:.1f}/5")
     print(f"Total Reviews: {len(product_reviews)}")
 
-    for review in product_reviews:
+    for rating, review_text, created_at, username in product_reviews:
         print("--------------------------------")
-        print(f"Rating: {review['rating']}/5")
+        print(f"Rating: {rating}/5")
+        print(f"Buyer: {username}")
         print("Verified purchase")
-        print(f"Date: {review['timestamp']}")
-        print(f"Review: {review['text']}")
+        print(f"Date: {created_at}")
+        print(f"Review: {review_text}")
 
 
 # =========================
@@ -222,7 +291,7 @@ def view_product_reviews(store):
 # =========================
 
 def reviews_menu(account, store):
-    if account["role"] != "buyer":
+    if account.get("role") != "buyer":
         print("Buyer review menu access denied.")
         return
 
@@ -238,7 +307,7 @@ def reviews_menu(account, store):
             write_review(account, store)
 
         elif choice == "2":
-            view_product_reviews(store)
+            view_product_reviews(account, store)
 
         elif choice == "3":
             return
