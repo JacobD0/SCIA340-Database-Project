@@ -1,7 +1,9 @@
 
-"""Buyer-seller private messaging with participant checks."""
+"""Buyer-seller private messaging stored in Neon PostgreSQL."""
 
-from datetime import datetime, timezone
+import psycopg2
+
+from database import database_connection
 from listings import browse_listings
 
 
@@ -12,17 +14,15 @@ from listings import browse_listings
 def is_participant(account, conversation):
     """Allow only the buyer or seller in this conversation."""
 
-    if account["role"] == "buyer":
-        return (
-            account["email"] == conversation["buyer_email"]
-        )
+    user_id = account.get("user_id")
 
-    if account["role"] == "seller":
-        return (
-            account["email"] == conversation["seller_email"]
-        )
+    if not user_id:
+        return False
 
-    return False
+    return user_id in (
+        conversation["buyer_id"],
+        conversation["seller_id"]
+    )
 
 
 # =========================
@@ -50,30 +50,191 @@ def get_message_text():
 
 
 # =========================
+# LOAD CONVERSATIONS
+# =========================
+
+def load_conversations(account):
+    user_id = account.get("user_id")
+
+    if not user_id:
+        return None
+
+    try:
+        with database_connection(user_id=user_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT
+                        m.listing_id::text,
+                        m.sender_id::text,
+                        m.recipient_id::text,
+                        m.message_content,
+                        m.sent_at,
+                        COALESCE(l.title, 'Unavailable listing')
+                    FROM public.messages AS m
+                    LEFT JOIN public.listings AS l
+                        ON l.listing_id = m.listing_id
+                    WHERE
+                        m.listing_id IS NOT NULL
+                        AND (
+                            m.sender_id = %s::uuid
+                            OR m.recipient_id = %s::uuid
+                        )
+                    ORDER BY m.sent_at
+                """, (user_id, user_id))
+
+                rows = cur.fetchall()
+
+    except (psycopg2.Error, RuntimeError):
+        print("Unable to load conversations from Neon.")
+        return None
+
+    conversations = {}
+
+    for row in rows:
+        listing_id = row[0]
+        sender_id = row[1]
+        recipient_id = row[2]
+        message_text = row[3]
+        timestamp = row[4]
+        listing_name = row[5]
+
+        other_user_id = (
+            recipient_id if sender_id == user_id else sender_id
+        )
+
+        conversation_key = (listing_id, other_user_id)
+
+        if conversation_key not in conversations:
+            if account["role"] == "buyer":
+                buyer_id = user_id
+                seller_id = other_user_id
+            else:
+                buyer_id = other_user_id
+                seller_id = user_id
+
+            conversations[conversation_key] = {
+                "id": len(conversations) + 1,
+                "listing_id": listing_id,
+                "listing_name": listing_name,
+                "buyer_id": buyer_id,
+                "seller_id": seller_id,
+                "messages": []
+            }
+
+        conversations[conversation_key]["messages"].append({
+            "sender_id": sender_id,
+            "text": message_text,
+            "timestamp": timestamp
+        })
+
+    return {
+        conversation["id"]: conversation
+        for conversation in conversations.values()
+    }
+
+
+# =========================
 # SAVE MESSAGE
 # =========================
 
-def save_message(account, conversation, store, text):
-    # Check authorization before saving
+def save_message(account, conversation, text):
     if not is_participant(account, conversation):
         print("Conversation not found.")
         return False
 
-    message_id = store.next_message_id
-    store.next_message_id += 1
+    user_id = account["user_id"]
 
-    message = {
-        "id": message_id,
-        "sender_email": account["email"],
-        "text": text,
-        "timestamp": datetime.now(
-            timezone.utc
-        ).strftime("%Y-%m-%d %H:%M:%S UTC")
-    }
+    if account["role"] == "buyer":
+        recipient_id = conversation["seller_id"]
+    else:
+        recipient_id = conversation["buyer_id"]
 
-    conversation["messages"].append(message)
+    try:
+        with database_connection(user_id=user_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO public.messages (
+                        sender_id,
+                        recipient_id,
+                        listing_id,
+                        message_content
+                    )
+                    VALUES (
+                        %s::uuid,
+                        %s::uuid,
+                        %s::uuid,
+                        %s
+                    )
+                """, (
+                    user_id,
+                    recipient_id,
+                    conversation["listing_id"],
+                    text
+                ))
+
+    except (psycopg2.Error, RuntimeError):
+        print("Unable to save message to Neon.")
+        return False
 
     print("\nMessage sent successfully!")
+    return True
+
+
+# =========================
+# LOAD CONVERSATION MESSAGES
+# =========================
+
+def refresh_conversation(account, conversation):
+    if not is_participant(account, conversation):
+        return False
+
+    user_id = account["user_id"]
+
+    try:
+        with database_connection(user_id=user_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT
+                        sender_id::text,
+                        message_content,
+                        sent_at
+                    FROM public.messages
+                    WHERE listing_id = %s::uuid
+                      AND (
+                          (
+                              sender_id = %s::uuid
+                              AND recipient_id = %s::uuid
+                          )
+                          OR
+                          (
+                              sender_id = %s::uuid
+                              AND recipient_id = %s::uuid
+                          )
+                      )
+                    ORDER BY sent_at
+                """, (
+                    conversation["listing_id"],
+                    conversation["buyer_id"],
+                    conversation["seller_id"],
+                    conversation["seller_id"],
+                    conversation["buyer_id"]
+                ))
+
+                rows = cur.fetchall()
+
+    except (psycopg2.Error, RuntimeError):
+        print("Unable to load messages from Neon.")
+        return False
+
+    conversation["messages"] = [
+        {
+            "sender_id": row[0],
+            "text": row[1],
+            "timestamp": row[2]
+        }
+        for row in rows
+    ]
+
     return True
 
 
@@ -88,7 +249,8 @@ def start_conversation(account, store):
 
     print("\n===== MESSAGE A SELLER =====")
 
-    browse_listings(store)
+    if not browse_listings(account, store):
+        return
 
     while True:
         value = input(
@@ -99,29 +261,46 @@ def start_conversation(account, store):
             return
 
         try:
-            listing_id = int(value)
+            listing_number = int(value)
 
         except ValueError:
             print("Please enter a valid listing ID.")
             continue
 
-        listing = store.listings.get(listing_id)
+        listing = store.listings.get(listing_number)
 
         if listing is None:
             print("Listing not found.")
             continue
 
+        if listing["seller_id"] == account["user_id"]:
+            print("You cannot message yourself.")
+            continue
+
         break
 
-    # Find an existing conversation for this buyer and listing
-    for conversation in store.conversations.values():
+    conversations = load_conversations(account)
+
+    if conversations is None:
+        return
+
+    for conversation in conversations.values():
         if (
-            conversation["buyer_email"] == account["email"]
-            and conversation["listing_id"] == listing_id
+            conversation["listing_id"] == listing["database_id"]
+            and conversation["seller_id"] == listing["seller_id"]
         ):
             print("\nOpening existing conversation.")
-            open_conversation(account, conversation, store)
+            open_conversation(account, conversation)
             return
+
+    conversation = {
+        "id": None,
+        "listing_id": listing["database_id"],
+        "listing_name": listing["name"],
+        "buyer_id": account["user_id"],
+        "seller_id": listing["seller_id"],
+        "messages": []
+    }
 
     print(f"\nProduct: {listing['name']}")
     print("Write your first message.")
@@ -132,49 +311,36 @@ def start_conversation(account, store):
         print("Message cancelled.")
         return
 
-    conversation_id = store.next_conversation_id
-    store.next_conversation_id += 1
-
-    conversation = {
-        "id": conversation_id,
-        "listing_id": listing_id,
-        "listing_name": listing["name"],
-        "buyer_email": account["email"],
-        "seller_email": listing["seller_email"],
-        "messages": []
-    }
-
-    store.conversations[conversation_id] = conversation
-
-    save_message(account, conversation, store, text)
-
-    print(f"Conversation ID: {conversation_id}")
+    save_message(account, conversation, text)
 
 
 # =========================
 # OPEN CONVERSATION
 # =========================
 
-def open_conversation(account, conversation, store):
-    # Check authorization on every open
+def open_conversation(account, conversation):
     if not is_participant(account, conversation):
         print("Conversation not found.")
         return
 
+    if not refresh_conversation(account, conversation):
+        return
+
     print("\n===== PRIVATE CONVERSATION =====")
-    print(f"Conversation ID: {conversation['id']}")
     print(f"Product: {conversation['listing_name']}")
     print("--------------------------------")
 
     for message in conversation["messages"]:
-        if message["sender_email"] == account["email"]:
+        if message["sender_id"] == account["user_id"]:
             sender = "You"
         elif account["role"] == "buyer":
             sender = "Seller"
         else:
             sender = "Buyer"
 
-        print(f"\n{sender} - {message['timestamp']}")
+        timestamp = message["timestamp"]
+
+        print(f"\n{sender} - {timestamp}")
         print(message["text"])
 
     print("\n--------------------------------")
@@ -189,7 +355,8 @@ def open_conversation(account, conversation, store):
             text = get_message_text()
 
             if text is not None:
-                save_message(account, conversation, store, text)
+                if save_message(account, conversation, text):
+                    refresh_conversation(account, conversation)
 
             return
 
@@ -203,18 +370,16 @@ def open_conversation(account, conversation, store):
 def view_conversations(account, store):
     print("\n===== MY CONVERSATIONS =====")
 
-    my_conversations = []
+    conversations = load_conversations(account)
 
-    # Display only conversations involving this account
-    for conversation in store.conversations.values():
-        if is_participant(account, conversation):
-            my_conversations.append(conversation)
+    if conversations is None:
+        return
 
-    if not my_conversations:
+    if not conversations:
         print("You have no conversations.")
         return
 
-    for conversation in my_conversations:
+    for conversation in conversations.values():
         print("--------------------------------")
         print(f"Conversation ID: {conversation['id']}")
         print(f"Product: {conversation['listing_name']}")
@@ -237,11 +402,8 @@ def view_conversations(account, store):
             print("Please enter a valid ID.")
             continue
 
-        conversation = store.conversations.get(
-            conversation_id
-        )
+        conversation = conversations.get(conversation_id)
 
-        # Never reveal whether an unauthorized conversation exists
         if (
             conversation is None
             or not is_participant(account, conversation)
@@ -249,7 +411,7 @@ def view_conversations(account, store):
             print("Conversation not found.")
             continue
 
-        open_conversation(account, conversation, store)
+        open_conversation(account, conversation)
         return
 
 
