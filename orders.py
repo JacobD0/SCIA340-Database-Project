@@ -41,29 +41,20 @@ def refresh_orders(account, store):
                         o.order_id::text,
                         o.order_status,
                         o.total_amount,
-                        buyer.email,
-                        seller.email,
                         oi.order_item_id::text,
                         oi.listing_id::text,
-                        l.title,
+                        COALESCE(l.title, '[Listing unavailable]'),
                         oi.quantity,
                         oi.unit_price
                     FROM public.orders o
-                    JOIN public.users buyer
-                        ON buyer.user_id = o.buyer_id
                     JOIN public.order_items oi
                         ON oi.order_id = o.order_id
-                    JOIN public.listings l
+                    LEFT JOIN public.listings l
                         ON l.listing_id = oi.listing_id
-                    JOIN public.users seller
-                        ON seller.user_id = oi.seller_id
                     WHERE (
-                        %s = 'buyer'
-                        AND o.buyer_id = %s::uuid
-                    )
-                    OR (
-                        %s = 'seller'
-                        AND oi.seller_id = %s::uuid
+                        (%s = 'buyer' AND o.buyer_id = %s::uuid)
+                        OR
+                        (%s = 'seller' AND oi.seller_id = %s::uuid)
                     )
                     ORDER BY
                         o.created_at,
@@ -88,8 +79,6 @@ def refresh_orders(account, store):
         db_id,
         status,
         total,
-        buyer_email,
-        seller_email,
         item_id,
         listing_id,
         title,
@@ -107,8 +96,8 @@ def refresh_orders(account, store):
             loaded[number] = {
                 "id": number,
                 "database_id": db_id,
-                "buyer_email": buyer_email,
-                "seller_email": seller_email,
+                "buyer_email": None,
+                "seller_email": None,
                 "items": [],
                 "total": total,
                 "status": {
@@ -155,7 +144,7 @@ def place_order(account, store):
         print("Only registered buyers can place orders.")
         return
 
-    if not browse_listings(account,store):
+    if not browse_listings(account, store):
         return
 
     cart = {}
@@ -181,18 +170,10 @@ def place_order(account, store):
 
         selection = input("Choice: ").strip().lower()
 
-        # =========================
-        # CANCEL CART
-        # =========================
-
         if selection == "c":
             print("Checkout cancelled.")
             print("No inventory was changed.")
             return
-
-        # =========================
-        # REMOVE PRODUCT
-        # =========================
 
         if selection == "r":
             try:
@@ -220,20 +201,12 @@ def place_order(account, store):
 
             continue
 
-        # =========================
-        # PROCEED TO CHECKOUT
-        # =========================
-
         if selection == "0":
             if cart:
                 break
 
             print("Add a product first.")
             continue
-
-        # =========================
-        # ADD PRODUCT
-        # =========================
 
         try:
             listing_number = int(selection)
@@ -321,18 +294,10 @@ def place_order(account, store):
     if result is None:
         return
 
-    # =========================
-    # PAYMENT DECLINED
-    # =========================
-
     if result["status"] != "completed":
         print("\nOrder was not paid.")
         print("No inventory was deducted.")
         return
-
-    # =========================
-    # PAYMENT APPROVED
-    # =========================
 
     print("\nUpdating your order history...")
 
@@ -371,7 +336,6 @@ def view_orders(account, store):
         )
 
         print(f"\nOrder #{order['id']} - {status}")
-
         print("-----------------------------------")
 
         for item in order["items"]:
@@ -419,11 +383,7 @@ def fulfill_order(account, store):
 
     order = store.orders.get(number)
 
-    if (
-        order is None
-        or order["seller_email"].lower()
-        != account["email"].lower()
-    ):
+    if order is None:
         print("Order not found or access denied.")
         return
 
@@ -453,7 +413,7 @@ def fulfill_order(account, store):
         return
 
     # =========================
-    # UPDATE ORDER IN NEON
+    # CALL CONTROLLED DATABASE FUNCTION
     # =========================
 
     try:
@@ -462,41 +422,13 @@ def fulfill_order(account, store):
         ) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    UPDATE public.orders o
-                    SET order_status = %s
-                    WHERE o.order_id = %s::uuid
-                      AND o.order_status = %s
-
-                      AND EXISTS (
-                          SELECT 1
-                          FROM public.order_items oi
-                          WHERE oi.order_id = o.order_id
-                            AND oi.seller_id = %s::uuid
-                      )
-
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM public.order_items oi
-                          WHERE oi.order_id = o.order_id
-                            AND oi.seller_id <> %s::uuid
-                      )
-
-                      AND EXISTS (
-                          SELECT 1
-                          FROM public.users u
-                          WHERE u.user_id = %s::uuid
-                            AND u.account_type = 'seller'
-                            AND u.account_status = 'active'
-                      )
-
-                    RETURNING o.order_id
+                    SELECT public.fulfill_marketplace_order(
+                        %s::uuid,
+                        %s::varchar
+                    )
                 """, (
-                    next_status,
                     order["database_id"],
-                    status,
-                    account["user_id"],
-                    account["user_id"],
-                    account["user_id"]
+                    next_status
                 ))
 
                 updated = cur.fetchone()
@@ -505,7 +437,7 @@ def fulfill_order(account, store):
         print("Could not update the order in Neon.")
         return
 
-    if not updated:
+    if not updated or not updated[0]:
         print(
             "Order changed or you are not authorized "
             "to fulfill it."
