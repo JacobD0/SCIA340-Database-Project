@@ -1,12 +1,59 @@
 
+"""Buyer and seller menus for the marketplace."""
 
-
-from listings import browse_listings, create_listing, edit_listing
+from listings import (
+    browse_listings,
+    create_listing,
+    edit_listing,
+    refresh_listings
+)
 from orders import place_order, view_orders, fulfill_order
+from payments import view_payment_history
 from messages import messages_menu
 from reviews import reviews_menu, view_product_reviews
 from support import support_menu
 from profiles import profiles_menu
+
+
+# =========================
+# VIEW SELLER'S OWN LISTINGS
+# =========================
+
+def view_my_listings(account, store):
+    """Show only listings owned by the logged-in seller."""
+
+    user_id = account.get("user_id")
+
+    if not user_id:
+        print("You must be logged in.")
+        return
+
+    if not refresh_listings(store, user_id):
+        return
+
+    print("\n========== MY LISTINGS ==========")
+
+    found = False
+
+    for listing in store.listings.values():
+
+        if listing["seller_id"] != user_id:
+            continue
+
+        found = True
+
+        print("--------------------------------------")
+        print(f"Listing ID: {listing['id']}")
+        print(f"Product: {listing['name']}")
+        print(f"Description: {listing['description']}")
+        print(f"Category: {listing['category']}")
+        print(f"Price: ${listing['price']:.2f}")
+        print(f"Available: {listing['quantity']}")
+
+    if not found:
+        print("You have no active listings.")
+
+    print("======================================")
 
 
 # =========================
@@ -24,13 +71,14 @@ def buyer_menu(account, store):
         print("5. Product Reviews")
         print("6. Support Cases")
         print("7. My Profile")
-        print("8. Log Out")
+        print("8. Payment History")
+        print("9. Log Out")
         print("================================")
 
-        choice = input("Select an option (1-8): ").strip()
+        choice = input("Select an option (1-9): ").strip()
 
         if choice == "1":
-            browse_listings(store)
+            browse_listings(account, store)
 
         elif choice == "2":
             place_order(account, store)
@@ -51,6 +99,9 @@ def buyer_menu(account, store):
             profiles_menu(account, store)
 
         elif choice == "8":
+            view_payment_history(account)
+
+        elif choice == "9":
             print("\nYou have logged out.")
             return
 
@@ -81,7 +132,7 @@ def seller_menu(account, store):
         choice = input("Select an option (1-10): ").strip()
 
         if choice == "1":
-            browse_listings(store, account["email"])
+            view_my_listings(account, store)
 
         elif choice == "2":
             create_listing(account, store)

@@ -111,7 +111,8 @@ def choose_database_category(user_id):
 # BROWSE PRODUCT LISTINGS
 # =========================
 
-def browse_listings(account, store):
+
+def browse_listings(account, store, seller_only=False):
     if not refresh_listings(store, account["user_id"]):
         return False
 
@@ -120,6 +121,9 @@ def browse_listings(account, store):
     found = False
 
     for listing in store.listings.values():
+        if seller_only and listing["seller_id"] != account["user_id"]:
+            continue
+
         found = True
 
         print("--------------------------------------")
@@ -136,7 +140,6 @@ def browse_listings(account, store):
 
     print("======================================")
     return True
-
 
 # =========================
 # CREATE PRODUCT LISTING
