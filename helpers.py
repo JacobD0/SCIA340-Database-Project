@@ -1,8 +1,12 @@
 
-"""Reusable input validation for the terminal interface."""
+"""Reusable input validation for the marketplace CLI."""
 
 from decimal import Decimal, InvalidOperation
 
+
+# =========================
+# PRODUCT CATEGORIES
+# =========================
 
 CATEGORIES = {
     "1": "Books",
@@ -13,10 +17,15 @@ CATEGORIES = {
 }
 
 
+# =========================
+# PRICE VALIDATION
+# =========================
+
 def ask_price(prompt):
     while True:
         try:
-            price = Decimal(input(prompt).strip())
+            value = input(prompt).strip()
+            price = Decimal(value)
 
             if (
                 not price.is_finite()
@@ -24,7 +33,10 @@ def ask_price(prompt):
                 or price > Decimal("999999.99")
                 or price != price.quantize(Decimal("0.01"))
             ):
-                print("Enter a price from $0.01 to $999999.99, with at most 2 decimal places.")
+                print(
+                    "Enter a price from $0.01 to $999999.99 "
+                    "with at most 2 decimal places."
+                )
                 continue
 
             return price
@@ -33,19 +45,31 @@ def ask_price(prompt):
             print("Please enter a valid price.")
 
 
+# =========================
+# QUANTITY VALIDATION
+# =========================
+
 def ask_quantity(prompt, minimum=0):
     while True:
         try:
-            quantity = int(input(prompt).strip())
+            value = input(prompt).strip()
+            quantity = int(value)
 
             if minimum <= quantity <= 1_000_000:
                 return quantity
 
-            print(f"Enter a whole number between {minimum} and 1000000.")
+            print(
+                f"Enter a whole number between "
+                f"{minimum} and 1000000."
+            )
 
         except ValueError:
-            print("Please enter a whole number.")
+            print("Please enter a valid whole number.")
 
+
+# =========================
+# CATEGORY SELECTION
+# =========================
 
 def choose_category():
     while True:
@@ -54,7 +78,9 @@ def choose_category():
         for number, category in CATEGORIES.items():
             print(f"{number}. {category}")
 
-        choice = input("Select category: ").strip()
+        choice = input(
+            "Select category: "
+        ).strip()
 
         if choice in CATEGORIES:
             return CATEGORIES[choice]
