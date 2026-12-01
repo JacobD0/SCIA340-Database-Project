@@ -1,348 +1,451 @@
-
-"""Neon-backed marketplace support cases with reporter-only access."""
+"""Neon-backed checkout, order history, and seller fulfillment."""
 
 import psycopg2
+from decimal import Decimal
 
 from database import database_connection
-from orders import refresh_orders
+from helpers import ask_quantity
+from listings import browse_listings
+from payments import run_demo_checkout
 
 
-CASE_CATEGORIES = {
-    "1": "Order Not Received",
-    "2": "Damaged or Incorrect Product",
-    "3": "Payment or Order Problem",
-    "4": "Seller or Buyer Dispute",
-    "5": "Other",
+STATUS_LABELS = {
+    "pending": "Pending",
+    "paid": "Placed (simulated payment)",
+    "shipped": "Shipped",
+    "completed": "Delivered",
+    "cancelled": "Cancelled",
 }
 
 
 # =========================
-# LOAD MY ORDERS
+# LOAD ORDERS FROM NEON
 # =========================
 
-def get_my_orders(account, store):
-    """Load orders involving the signed-in account."""
+def refresh_orders(account, store):
+    """Load this user's orders from Neon."""
 
-    if not refresh_orders(account, store):
-        return []
-
-    return list(store.orders.values())
-
-
-# =========================
-# CREATE SUPPORT CASE
-# =========================
-
-def open_support_case(account, store):
-    if account.get("role") not in ("buyer", "seller"):
-        print("Support case creation denied.")
-        return
-
+    role = account.get("role")
     user_id = account.get("user_id")
 
-    if not user_id:
-        print("Account must be registered in Neon first.")
-        return
+    if role not in ("buyer", "seller") or not user_id:
+        print("This account cannot load Neon orders.")
+        return False
 
-    my_orders = get_my_orders(account, store)
-
-    if not my_orders:
-        print("You have no orders to report.")
-        return
-
-    print("\n===== OPEN SUPPORT CASE =====")
-    print("\nYour Orders:")
-
-    for order in my_orders:
-        print("-----------------------------")
-        print(f"Order ID: {order['id']}")
-        print(f"Product: {order['product_name']}")
-        print(f"Status: {order['status']}")
-
-    while True:
-        value = input(
-            "\nEnter Order ID (0 to cancel): "
-        ).strip()
-
-        if value == "0":
-            return
-
-        try:
-            order_number = int(value)
-        except ValueError:
-            print("Enter a valid Order ID.")
-            continue
-
-        order = store.orders.get(order_number)
-
-        if order is None or order not in my_orders:
-            print("Order not found or access denied.")
-            continue
-
-        break
-
-    # Choose problem category
-    while True:
-        print("\n===== ISSUE CATEGORY =====")
-
-        for number, category in CASE_CATEGORIES.items():
-            print(f"{number}. {category}")
-
-        choice = input("Select category: ").strip()
-
-        if choice in CASE_CATEGORIES:
-            category = CASE_CATEGORIES[choice]
-            break
-
-        print("Invalid category.")
-
-    # Get problem description
-    while True:
-        description = input(
-            "\nDescribe the problem (max 1000 characters): "
-        ).strip()
-
-        if not description:
-            print("Description cannot be empty.")
-            continue
-
-        if len(description) > 1000:
-            print("Description must be 1000 characters or less.")
-            continue
-
-        if any(
-            ord(ch) < 32 and ch not in "\n\t"
-            or ord(ch) == 127
-            for ch in description
-        ):
-            print("Description contains invalid control characters.")
-            continue
-
-        break
-
-    case_description = (
-        f"Category: {category}\n"
-        f"Description: {description}"
-    )
-
-    # Confirm before submitting
-    print("\n===== CASE SUMMARY =====")
-    print(f"Order ID: {order_number}")
-    print(f"Category: {category}")
-    print(f"Description: {description}")
-
-    while True:
-        confirm = input(
-            "Submit this support case? (y/n): "
-        ).strip().lower()
-
-        if confirm == "n":
-            print("Case cancelled.")
-            return
-
-        if confirm == "y":
-            break
-
-        print("Please enter y or n.")
-
-    # Check for an existing unresolved case
     try:
         with database_connection(user_id=user_id) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT case_id
-                    FROM public.support_cases
-                    WHERE reporting_user_id = %s::uuid
-                      AND order_id = %s::uuid
-                      AND lower(case_status) IN (
-                          'open',
-                          'in_progress',
-                          'in progress'
-                      )
-                    LIMIT 1
-                """, (
-                    user_id,
-                    order["database_id"]
-                ))
-
-                duplicate = cur.fetchone()
-
-                if duplicate:
-                    print(
-                        "\nYou already have an unresolved "
-                        "case for this order."
-                    )
-                    return
-
-                # Verify order participation and insert the case
-                cur.execute("""
-                    INSERT INTO public.support_cases (
-                        reporting_user_id,
-                        order_id,
-                        case_description
-                    )
                     SELECT
-                        %s::uuid,
+                        o.order_id::text,
+                        o.order_status,
+                        o.total_amount,
+                        oi.order_item_id::text,
+                        oi.listing_id::text,
+                        COALESCE(l.title, '[Listing unavailable]'),
+                        oi.quantity,
+                        oi.unit_price
+                    FROM public.orders o
+                    JOIN public.order_items oi
+                        ON oi.order_id = o.order_id
+                    LEFT JOIN public.listings l
+                        ON l.listing_id = oi.listing_id
+                    WHERE (
+                        (%s = 'buyer' AND o.buyer_id = %s::uuid)
+                        OR
+                        (%s = 'seller' AND oi.seller_id = %s::uuid)
+                    )
+                    ORDER BY
+                        o.created_at,
                         o.order_id,
-                        %s
-                    FROM public.orders AS o
-                    WHERE o.order_id = %s::uuid
-                      AND (
-                          (
-                              %s = 'buyer'
-                              AND o.buyer_id = %s::uuid
-                          )
-                          OR
-                          (
-                              %s = 'seller'
-                              AND EXISTS (
-                                  SELECT 1
-                                  FROM public.order_items AS oi
-                                  WHERE oi.order_id = o.order_id
-                                    AND oi.seller_id = %s::uuid
-                              )
-                          )
-                      )
-                    RETURNING
-                        case_id::text,
-                        case_status,
-                        created_at
+                        oi.order_item_id
                 """, (
+                    role,
                     user_id,
-                    case_description,
-                    order["database_id"],
-                    account["role"],
-                    user_id,
-                    account["role"],
+                    role,
                     user_id
                 ))
 
-                result = cur.fetchone()
+                rows = cur.fetchall()
 
-    except (psycopg2.Error, RuntimeError) as error:
-        print("\nUnable to save support case to Neon.")
-        print("Database error:", error)
-        return
+    except (psycopg2.Error, RuntimeError):
+        print("Could not retrieve orders from Neon.")
+        return False
 
-    if result is None:
-        print("\nOrder not found or access denied.")
-        return
+    loaded = {}
 
-    case_id, status, created_at = result
+    for (
+        db_id,
+        status,
+        total,
+        item_id,
+        listing_id,
+        title,
+        qty,
+        price
+    ) in rows:
 
-    print("\nSupport case submitted successfully!")
-    print(f"Case ID: {case_id}")
-    print(f"Status: {status.title()}")
-    print("Your case is awaiting support assignment.")
+        if db_id not in store.order_menu_ids:
+            store.order_menu_ids[db_id] = store.next_order_menu_id
+            store.next_order_menu_id += 1
 
+        number = store.order_menu_ids[db_id]
 
-# =========================
-# VIEW MY SUPPORT CASES
-# =========================
+        if number not in loaded:
+            loaded[number] = {
+                "id": number,
+                "database_id": db_id,
+                "buyer_email": None,
+                "seller_email": None,
+                "items": [],
+                "total": total,
+                "status": {
+                    "paid": "Placed",
+                    "pending": "Pending",
+                    "shipped": "Shipped",
+                    "completed": "Delivered",
+                    "cancelled": "Cancelled"
+                }.get(status, status),
+                "database_status": status,
+                "product_name": ""
+            }
 
-def view_support_cases(account, store):
-    if account.get("role") not in ("buyer", "seller"):
-        print("Access denied.")
-        return
+        loaded[number]["items"].append({
+            "order_item_id": item_id,
+            "listing_id": listing_id,
+            "product_name": title,
+            "quantity": qty,
+            "unit_price": price,
+            "line_total": price * qty
+        })
 
-    user_id = account.get("user_id")
-
-    if not user_id:
-        print("Account must be registered in Neon first.")
-        return
-
-    print("\n===== MY SUPPORT CASES =====")
-
-    try:
-        with database_connection(user_id=user_id) as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT
-                        case_id::text,
-                        order_id::text,
-                        case_description,
-                        case_status,
-                        assigned_staff_id,
-                        created_at
-                    FROM public.support_cases
-                    WHERE reporting_user_id = %s::uuid
-                    ORDER BY created_at DESC
-                """, (user_id,))
-
-                cases = cur.fetchall()
-
-    except (psycopg2.Error, RuntimeError) as error:
-        print("\nUnable to load support cases from Neon.")
-        print("Database error:", error)
-        return
-
-    if not cases:
-        print("You have no support cases.")
-        return
-
-    for case in cases:
-        print("-----------------------------")
-        print(f"Case ID: {case[0]}")
-        print(f"Order ID: {case[1]}")
-        print(f"Status: {case[3].title()}")
-
-    while True:
-        value = input(
-            "\nEnter Case ID to view (0 to return): "
-        ).strip()
-
-        if value == "0":
-            return
-
-        case = next(
-            (item for item in cases if item[0] == value),
-            None
+    for order in loaded.values():
+        order["product_name"] = ", ".join(
+            item["product_name"]
+            for item in order["items"]
         )
 
-        if case is None:
-            print("Case not found.")
-            continue
-
-        print("\n===== SUPPORT CASE DETAILS =====")
-        print(f"Case ID: {case[0]}")
-        print(f"Order ID: {case[1]}")
-        print(f"Status: {case[3].title()}")
-        print(f"Created: {case[5]}")
-        print(f"Description:\n{case[2]}")
-
-        if case[4] is None:
-            print("Assigned Staff: Awaiting assignment")
-        else:
-            print("Assigned Staff: Assigned")
-
-        return
+    store.orders = loaded
+    return True
 
 
 # =========================
-# SUPPORT MENU
+# PLACE AN ORDER
 # =========================
 
-def support_menu(account, store):
-    if account.get("role") not in ("buyer", "seller"):
-        print("Access denied.")
+def place_order(account, store):
+    """Build a cart and process a simulated payment."""
+
+    if (
+        account.get("role") != "buyer"
+        or not account.get("user_id")
+    ):
+        print("Only registered buyers can place orders.")
         return
+
+    if not browse_listings(account, store):
+        return
+
+    cart = {}
+    seller_id = None
 
     while True:
-        print("\n===== SUPPORT CENTER =====")
-        print("1. Open Support Case")
-        print("2. View My Support Cases")
-        print("3. Return to Previous Menu")
+        print("\n===== SHOPPING CART =====")
 
-        choice = input("Select an option (1-3): ").strip()
+        if not cart:
+            print("Cart is empty.")
+        else:
+            for item in cart.values():
+                print(
+                    f"{item['title']}: "
+                    f"{item['quantity']} x "
+                    f"${item['price']:.2f}"
+                )
 
-        if choice == "1":
-            open_support_case(account, store)
+        print("\nEnter a listing number to add a product.")
+        print("R = Remove a product")
+        print("0 = Checkout")
+        print("C = Cancel")
 
-        elif choice == "2":
-            view_support_cases(account, store)
+        selection = input("Choice: ").strip().lower()
 
-        elif choice == "3":
+        if selection == "c":
+            print("Checkout cancelled.")
+            print("No inventory was changed.")
             return
 
-        else:
+        if selection == "r":
+            try:
+                number = int(
+                    input("Listing number to remove: ").strip()
+                )
+            except ValueError:
+                print("Enter a valid listing number.")
+                continue
+
+            selected = store.listings.get(number)
+
+            if (
+                selected
+                and selected["database_id"] in cart
+            ):
+                del cart[selected["database_id"]]
+
+                if not cart:
+                    seller_id = None
+
+                print("Item removed.")
+            else:
+                print("That item is not in the cart.")
+
+            continue
+
+        if selection == "0":
+            if cart:
+                break
+
+            print("Add a product first.")
+            continue
+
+        try:
+            listing_number = int(selection)
+        except ValueError:
             print("Invalid selection.")
+            continue
+
+        listing = store.listings.get(listing_number)
+
+        if listing is None or listing["quantity"] <= 0:
+            print("Listing not found or out of stock.")
+            continue
+
+        if (
+            seller_id is not None
+            and seller_id != listing["seller_id"]
+        ):
+            print(
+                "One order can contain products "
+                "from only one seller."
+            )
+            continue
+
+        if listing["seller_id"] == account["user_id"]:
+            print("You cannot purchase your own listing.")
+            continue
+
+        quantity = ask_quantity(
+            "Quantity: ",
+            minimum=1
+        )
+
+        if quantity > listing["quantity"]:
+            print("Not enough stock available.")
+            continue
+
+        seller_id = listing["seller_id"]
+
+        cart[listing["database_id"]] = {
+            "title": listing["name"],
+            "price": listing["price"],
+            "quantity": quantity
+        }
+
+        print("Cart updated.")
+
+    # =========================
+    # ORDER SUMMARY
+    # =========================
+
+    estimated = sum(
+        (
+            item["price"] * item["quantity"]
+            for item in cart.values()
+        ),
+        Decimal("0.00")
+    )
+
+    print("\n========== ORDER SUMMARY ==========")
+
+    for item in cart.values():
+        line_total = item["price"] * item["quantity"]
+
+        print(
+            f"{item['title']}: "
+            f"{item['quantity']} x "
+            f"${item['price']:.2f} "
+            f"= ${line_total:.2f}"
+        )
+
+    print("-----------------------------------")
+    print(f"Estimated Total: ${estimated:.2f}")
+    print("===================================")
+
+    # =========================
+    # SIMULATED PAYMENT
+    # =========================
+
+    result = run_demo_checkout(
+        account,
+        cart,
+        estimated
+    )
+
+    if result is None:
+        return
+
+    if result["status"] != "completed":
+        print("\nOrder was not paid.")
+        print("No inventory was deducted.")
+        return
+
+    print("\nUpdating your order history...")
+
+    if refresh_orders(account, store):
+        order_id = result["order_id"]
+
+        if order_id in store.order_menu_ids:
+            print(
+                "Order number:",
+                store.order_menu_ids[order_id]
+            )
+
+        print("Your order is now available in My Orders.")
+
+
+# =========================
+# VIEW ORDER HISTORY
+# =========================
+
+def view_orders(account, store):
+    """Display buyer or seller orders."""
+
+    if not refresh_orders(account, store):
+        return
+
+    print("\n========== MY ORDERS ==========")
+
+    if not store.orders:
+        print("No orders found.")
+        return
+
+    for order in store.orders.values():
+        status = STATUS_LABELS.get(
+            order["database_status"],
+            order["database_status"]
+        )
+
+        print(f"\nOrder #{order['id']} - {status}")
+        print("-----------------------------------")
+
+        for item in order["items"]:
+            print(
+                f"  {item['product_name']}: "
+                f"{item['quantity']} x "
+                f"${item['unit_price']:.2f} "
+                f"= ${item['line_total']:.2f}"
+            )
+
+        print(f"  TOTAL: ${order['total']:.2f}")
+
+    print("\n==================================")
+
+
+# =========================
+# SELLER ORDER FULFILLMENT
+# =========================
+
+def fulfill_order(account, store):
+    """Allow a seller to advance an eligible order."""
+
+    if (
+        account.get("role") != "seller"
+        or not account.get("user_id")
+    ):
+        print("Only sellers can fulfill orders.")
+        return
+
+    view_orders(account, store)
+
+    if not store.orders:
+        return
+
+    try:
+        number = int(
+            input("Order number (0 to cancel): ").strip()
+        )
+    except ValueError:
+        print("Invalid order number.")
+        return
+
+    if number == 0:
+        return
+
+    order = store.orders.get(number)
+
+    if order is None:
+        print("Order not found or access denied.")
+        return
+
+    status = order["database_status"]
+
+    transitions = {
+        "paid": "shipped",
+        "shipped": "completed"
+    }
+
+    if status not in transitions:
+        print("This order cannot be advanced.")
+        return
+
+    next_status = transitions[status]
+
+    print(f"\nOrder #{number}")
+    print(f"Current status: {STATUS_LABELS[status]}")
+    print(f"Next status: {STATUS_LABELS[next_status]}")
+
+    confirm = input(
+        f"Mark order as {STATUS_LABELS[next_status]}? (y/n): "
+    ).strip().lower()
+
+    if confirm != "y":
+        print("No changes made.")
+        return
+
+    # =========================
+    # CALL CONTROLLED DATABASE FUNCTION
+    # =========================
+
+    try:
+        with database_connection(
+            user_id=account["user_id"]
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT public.fulfill_marketplace_order(
+                        %s::uuid,
+                        %s::varchar
+                    )
+                """, (
+                    order["database_id"],
+                    next_status
+                ))
+
+                updated = cur.fetchone()
+
+    except (psycopg2.Error, RuntimeError):
+        print("Could not update the order in Neon.")
+        return
+
+    if not updated or not updated[0]:
+        print(
+            "Order changed or you are not authorized "
+            "to fulfill it."
+        )
+        return
+
+    print(
+        f"Order #{number} marked "
+        f"{STATUS_LABELS[next_status]}!"
+    )
+
+    refresh_orders(account, store)
