@@ -1,313 +1,345 @@
 
-"""Reviews for individual products in completed orders."""
+"""Neon-backed marketplace support cases with reporter-only access."""
 
 import psycopg2
 
 from database import database_connection
-from listings import refresh_listings
+from orders import refresh_orders
+
+
+CASE_CATEGORIES = {
+    "1": "Order Not Received",
+    "2": "Damaged or Incorrect Product",
+    "3": "Payment or Order Problem",
+    "4": "Seller or Buyer Dispute",
+    "5": "Other",
+}
 
 
 # =========================
-# CHECK REVIEW ELIGIBILITY
+# LOAD MY ORDERS
 # =========================
 
-def get_eligible_items(user_id):
-    """Return completed order items that have not been reviewed."""
+def get_my_orders(account, store):
+    """Load orders involving the signed-in account."""
 
-    try:
-        with database_connection(user_id=user_id) as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT
-                        oi.order_item_id::text,
-                        oi.order_id::text,
-                        oi.listing_id::text,
-                        oi.seller_id::text,
-                        l.title
-                    FROM public.order_items AS oi
-                    JOIN public.orders AS o
-                        ON o.order_id = oi.order_id
-                    JOIN public.listings AS l
-                        ON l.listing_id = oi.listing_id
-                    WHERE o.buyer_id = %s::uuid
-                      AND o.order_status = 'completed'
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM public.reviews AS r
-                          WHERE r.order_item_id = oi.order_item_id
-                      )
-                    ORDER BY o.created_at DESC
-                """, (user_id,))
+    if not refresh_orders(account, store):
+        return []
 
-                return cur.fetchall()
-
-    except (psycopg2.Error, RuntimeError):
-        print("Unable to load eligible products from Neon.")
-        return None
+    return list(store.orders.values())
 
 
 # =========================
-# WRITE PRODUCT REVIEW
+# CREATE SUPPORT CASE
 # =========================
 
-def write_review(account, store):
-    if account.get("role") != "buyer":
-        print("Only buyers can write reviews.")
+def open_support_case(account, store):
+    if account.get("role") not in ("buyer", "seller"):
+        print("Support case creation denied.")
         return
 
     user_id = account.get("user_id")
 
     if not user_id:
-        print("Buyer account must be stored in Neon first.")
+        print("Account must be registered in Neon first.")
         return
 
-    eligible = get_eligible_items(user_id)
+    my_orders = get_my_orders(account, store)
 
-    if eligible is None:
+    if not my_orders:
+        print("You have no orders to report.")
         return
 
-    if not eligible:
-        print("\nNo completed products available for review.")
-        return
+    print("\n===== OPEN SUPPORT CASE =====")
+    print("\nYour Orders:")
 
-    print("\n===== WRITE A REVIEW =====")
-    print("\nEligible Products:")
-
-    for number, item in enumerate(eligible, 1):
-        print(f"{number}. {item[4]} (Order #{item[1]})")
+    for order in my_orders:
+        print("-----------------------------")
+        print(f"Order ID: {order['id']}")
+        print(f"Product: {order['product_name']}")
+        print(f"Status: {order['status']}")
 
     while True:
         value = input(
-            "Select product to review (0 to cancel): "
+            "\nEnter Order ID (0 to cancel): "
         ).strip()
 
         if value == "0":
             return
 
         try:
-            selection = int(value)
+            order_number = int(value)
         except ValueError:
-            print("Enter a valid number.")
+            print("Enter a valid Order ID.")
             continue
 
-        if 1 <= selection <= len(eligible):
-            break
+        order = store.orders.get(order_number)
 
-        print("Invalid selection.")
-
-    order_item_id, order_id, listing_id, seller_id, product_name = (
-        eligible[selection - 1]
-    )
-
-    # Select rating
-    while True:
-        value = input("Rating (1-5): ").strip()
-
-        try:
-            rating = int(value)
-        except ValueError:
-            print("Enter a number from 1 to 5.")
-            continue
-
-        if 1 <= rating <= 5:
-            break
-
-        print("Rating must be between 1 and 5.")
-
-    # Enter review text
-    while True:
-        review_text = input(
-            "Write your review (max 500 characters): "
-        ).strip()
-
-        if (
-            not review_text
-            or len(review_text) > 500
-            or any(
-                ord(ch) < 32 or ord(ch) == 127
-                for ch in review_text
-            )
-        ):
-            print("Enter 1-500 printable characters.")
+        if order is None or order not in my_orders:
+            print("Order not found or access denied.")
             continue
 
         break
 
-    # Verify eligibility again before saving
+    # Choose problem category
+    while True:
+        print("\n===== ISSUE CATEGORY =====")
+
+        for number, category in CASE_CATEGORIES.items():
+            print(f"{number}. {category}")
+
+        choice = input("Select category: ").strip()
+
+        if choice in CASE_CATEGORIES:
+            category = CASE_CATEGORIES[choice]
+            break
+
+        print("Invalid category.")
+
+    # Get problem description
+    while True:
+        description = input(
+            "\nDescribe the problem (max 1000 characters): "
+        ).strip()
+
+        if not description:
+            print("Description cannot be empty.")
+            continue
+
+        if len(description) > 1000:
+            print("Description must be 1000 characters or less.")
+            continue
+
+        if any(
+            ord(ch) < 32 and ch not in "\n\t"
+            or ord(ch) == 127
+            for ch in description
+        ):
+            print("Description contains invalid control characters.")
+            continue
+
+        break
+
+    case_description = (
+        f"Category: {category}\n"
+        f"Description: {description}"
+    )
+
+    # Confirm before submitting
+    print("\n===== CASE SUMMARY =====")
+    print(f"Order ID: {order_number}")
+    print(f"Category: {category}")
+    print(f"Description: {description}")
+
+    while True:
+        confirm = input(
+            "Submit this support case? (y/n): "
+        ).strip().lower()
+
+        if confirm == "n":
+            print("Case cancelled.")
+            return
+
+        if confirm == "y":
+            break
+
+        print("Please enter y or n.")
+
+    # Check for an existing unresolved case
     try:
         with database_connection(user_id=user_id) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    INSERT INTO public.reviews (
-                        order_item_id,
-                        buyer_id,
-                        seller_id,
-                        rating,
-                        review_text
+                    SELECT case_id
+                    FROM public.support_cases
+                    WHERE reporting_user_id = %s::uuid
+                      AND order_id = %s::uuid
+                      AND lower(case_status) IN (
+                          'open',
+                          'in_progress',
+                          'in progress'
+                      )
+                    LIMIT 1
+                """, (
+                    user_id,
+                    order["database_id"]
+                ))
+
+                duplicate = cur.fetchone()
+
+                if duplicate:
+                    print(
+                        "\nYou already have an unresolved "
+                        "case for this order."
+                    )
+                    return
+
+                # Verify order participation and insert the case
+                cur.execute("""
+                    INSERT INTO public.support_cases (
+                        reporting_user_id,
+                        order_id,
+                        case_description
                     )
                     SELECT
-                        oi.order_item_id,
-                        o.buyer_id,
-                        oi.seller_id,
-                        %s,
+                        %s::uuid,
+                        o.order_id,
                         %s
-                    FROM public.order_items AS oi
-                    JOIN public.orders AS o
-                        ON o.order_id = oi.order_id
-                    WHERE oi.order_item_id = %s::uuid
-                      AND o.buyer_id = %s::uuid
-                      AND o.order_status = 'completed'
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM public.reviews AS r
-                          WHERE r.order_item_id = oi.order_item_id
+                    FROM public.orders AS o
+                    WHERE o.order_id = %s::uuid
+                      AND (
+                          (
+                              %s = 'buyer'
+                              AND o.buyer_id = %s::uuid
+                          )
+                          OR
+                          (
+                              %s = 'seller'
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM public.order_items AS oi
+                                  WHERE oi.order_id = o.order_id
+                                    AND oi.seller_id = %s::uuid
+                              )
+                          )
                       )
-                    ON CONFLICT (order_item_id) DO NOTHING
+                    RETURNING
+                        case_id::text,
+                        case_status,
+                        created_at
                 """, (
-                    rating,
-                    review_text,
-                    order_item_id,
+                    user_id,
+                    case_description,
+                    order["database_id"],
+                    account["role"],
+                    user_id,
+                    account["role"],
                     user_id
                 ))
 
-                saved = cur.rowcount
-
-    except psycopg2.IntegrityError as error:
-        print("\nNeon rejected the review.")
-        print("Constraint:", error.diag.constraint_name)
-        return
+                result = cur.fetchone()
 
     except (psycopg2.Error, RuntimeError) as error:
-        print("\nUnable to save the review to Neon.")
+        print("\nUnable to save support case to Neon.")
         print("Database error:", error)
         return
 
-    if saved == 0:
-        print("\nThis product is no longer eligible for review.")
+    if result is None:
+        print("\nOrder not found or access denied.")
         return
 
-    print("\nReview submitted successfully!")
-    print(f"Product: {product_name}")
-    print(f"Rating: {rating}/5")
+    case_id, status, created_at = result
+
+    print("\nSupport case submitted successfully!")
+    print(f"Case ID: {case_id}")
+    print(f"Status: {status.title()}")
+    print("Your case is awaiting support assignment.")
 
 
 # =========================
-# VIEW PRODUCT REVIEWS
+# VIEW MY SUPPORT CASES
 # =========================
 
-def view_product_reviews(account, store):
+def view_support_cases(account, store):
+    if account.get("role") not in ("buyer", "seller"):
+        print("Access denied.")
+        return
+
     user_id = account.get("user_id")
 
     if not user_id:
-        print("Account must be stored in Neon first.")
+        print("Account must be registered in Neon first.")
         return
 
-    if not refresh_listings(store, user_id):
+    print("\n===== MY SUPPORT CASES =====")
+
+    try:
+        with database_connection(user_id=user_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT
+                        case_id::text,
+                        order_id::text,
+                        case_description,
+                        case_status,
+                        assigned_staff_id,
+                        created_at
+                    FROM public.support_cases
+                    WHERE reporting_user_id = %s::uuid
+                    ORDER BY created_at DESC
+                """, (user_id,))
+
+                cases = cur.fetchall()
+
+    except (psycopg2.Error, RuntimeError) as error:
+        print("\nUnable to load support cases from Neon.")
+        print("Database error:", error)
         return
 
-    print("\n===== VIEW PRODUCT REVIEWS =====")
-
-    if not store.listings:
-        print("No products available.")
+    if not cases:
+        print("You have no support cases.")
         return
 
-    for listing in store.listings.values():
-        print(
-            f"ID: {listing['id']} | {listing['name']}"
-        )
+    for case in cases:
+        print("-----------------------------")
+        print(f"Case ID: {case[0]}")
+        print(f"Order ID: {case[1]}")
+        print(f"Status: {case[3].title()}")
 
     while True:
         value = input(
-            "Enter Listing ID (0 to cancel): "
+            "\nEnter Case ID to view (0 to return): "
         ).strip()
 
         if value == "0":
             return
 
-        try:
-            listing_number = int(value)
-        except ValueError:
-            print("Enter a valid Listing ID.")
+        case = next(
+            (item for item in cases if item[0] == value),
+            None
+        )
+
+        if case is None:
+            print("Case not found.")
             continue
 
-        listing = store.listings.get(listing_number)
+        print("\n===== SUPPORT CASE DETAILS =====")
+        print(f"Case ID: {case[0]}")
+        print(f"Order ID: {case[1]}")
+        print(f"Status: {case[3].title()}")
+        print(f"Created: {case[5]}")
+        print(f"Description:\n{case[2]}")
 
-        if listing is not None:
-            break
+        if case[4] is None:
+            print("Assigned Staff: Awaiting assignment")
+        else:
+            print("Assigned Staff: Assigned")
 
-        print("Listing not found.")
-
-    try:
-        with database_connection(user_id=user_id) as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT
-                        r.rating,
-                        r.review_text,
-                        r.created_at,
-                        COALESCE(p.username, 'Buyer')
-                    FROM public.reviews AS r
-                    JOIN public.order_items AS oi
-                        ON oi.order_item_id = r.order_item_id
-                    LEFT JOIN public.profiles AS p
-                        ON p.user_id = r.buyer_id
-                    WHERE oi.listing_id = %s::uuid
-                    ORDER BY r.created_at DESC
-                """, (listing["database_id"],))
-
-                product_reviews = cur.fetchall()
-
-    except (psycopg2.Error, RuntimeError) as error:
-        print("\nUnable to load product reviews from Neon.")
-        print("Database error:", error)
         return
-
-    print(f"\n===== REVIEWS FOR {listing['name']} =====")
-
-    if not product_reviews:
-        print("No reviews for this product yet.")
-        return
-
-    total_rating = sum(
-        review[0] for review in product_reviews
-    )
-
-    average = total_rating / len(product_reviews)
-
-    print(f"Average Rating: {average:.1f}/5")
-    print(f"Total Reviews: {len(product_reviews)}")
-
-    for rating, review_text, created_at, username in product_reviews:
-        print("--------------------------------")
-        print(f"Rating: {rating}/5")
-        print(f"Buyer: {username}")
-        print("Verified purchase")
-        print(f"Date: {created_at}")
-        print(f"Review: {review_text}")
 
 
 # =========================
-# BUYER REVIEW MENU
+# SUPPORT MENU
 # =========================
 
-def reviews_menu(account, store):
-    if account.get("role") != "buyer":
-        print("Buyer review menu access denied.")
+def support_menu(account, store):
+    if account.get("role") not in ("buyer", "seller"):
+        print("Access denied.")
         return
 
     while True:
-        print("\n===== PRODUCT REVIEWS =====")
-        print("1. Write a Review")
-        print("2. View Product Reviews")
-        print("3. Return to Buyer Menu")
+        print("\n===== SUPPORT CENTER =====")
+        print("1. Open Support Case")
+        print("2. View My Support Cases")
+        print("3. Return to Previous Menu")
 
-        choice = input("Select an option: ").strip()
+        choice = input("Select an option (1-3): ").strip()
 
         if choice == "1":
-            write_review(account, store)
+            open_support_case(account, store)
 
         elif choice == "2":
-            view_product_reviews(account, store)
+            view_support_cases(account, store)
 
         elif choice == "3":
             return
