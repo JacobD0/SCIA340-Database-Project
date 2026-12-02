@@ -1,21 +1,19 @@
-
-"""Start the marketplace CLI with: python main.py"""
+"""Start the Neon-backed marketplace CLI with: python main.py"""
 
 import psycopg2
 
-from accounts import login, register_account
+from accounts import login, register_account, logout_internal
+from admin import admin_menu
+from audit import audit_menu
+from database import test_connection
 from listings import browse_listings
 from menus import buyer_menu, seller_menu
-from storage import MarketplaceStore
-from admin import setup_demo_admin, admin_menu
-from staff import support_staff_menu
-from audit import audit_menu
 from profiles import view_seller_profile
-from database import test_connection
+from staff import support_staff_menu
+from storage import MarketplaceStore
 
 
 def main():
-    # Verify Neon is accessible
     try:
         if not test_connection():
             print("Neon connection check failed.")
@@ -25,13 +23,17 @@ def main():
 
     except (psycopg2.Error, RuntimeError):
         print("\nCould not connect to Neon.")
-        print("Check your .env file and database connection.")
+        print(
+            "Check your local .env and database permissions."
+        )
         return
 
     store = MarketplaceStore()
 
-    # Temporary local demo administrator
-    setup_demo_admin(store)
+    guest = {
+        "role": "guest",
+        "user_id": None
+    }
 
     while True:
         print("\n========== MARKETPLACE ==========")
@@ -47,9 +49,12 @@ def main():
         if choice == "1":
             account = login(store)
 
-            if account is not None:
-                role = account["role"]
+            if account is None:
+                continue
 
+            role = account.get("role")
+
+            try:
                 if role == "buyer":
                     buyer_menu(account, store)
 
@@ -69,21 +74,26 @@ def main():
                 else:
                     print("Unknown account role.")
 
+            finally:
+                logout_internal(account)
+
         elif choice == "2":
             register_account(store)
 
         elif choice == "3":
-            browse_listings(store)
+            browse_listings(guest, store)
 
         elif choice == "4":
-            view_seller_profile(store)
+            view_seller_profile(store, account=guest)
 
         elif choice == "5":
             print("\nThank you for visiting!")
             break
 
         else:
-            print("\nInvalid selection. Please try again.")
+            print(
+                "\nInvalid selection. Please try again."
+            )
 
 
 if __name__ == "__main__":

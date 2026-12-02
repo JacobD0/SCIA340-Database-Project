@@ -1,22 +1,55 @@
+"""Public and private profile operations backed by Neon."""
 
-"""Public and private marketplace profile features."""
+import psycopg2
 
-
-# =========================
-# VIEW MY PROFILE
-# =========================
+from database import database_connection
 from listings import refresh_listings
 
+
+def _load_profile(user_id, viewer_id=None):
+    with database_connection(user_id=viewer_id) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    profile_id::text,
+                    username,
+                    COALESCE(display_name, username),
+                    COALESCE(bio, '')
+                FROM public.profiles
+                WHERE user_id = %s::uuid
+                """,
+                (user_id,)
+            )
+            return cur.fetchone()
+
+
 def view_my_profile(account, store):
-    if account["role"] not in ("buyer", "seller"):
+    if account.get("role") not in ("buyer", "seller"):
         print("Access denied.")
         return
 
-    profile = store.profiles.get(account["email"])
+    user_id = account.get("user_id")
+
+    if not user_id:
+        print("Account not found in Neon.")
+        return
+
+    try:
+        profile = _load_profile(
+            user_id,
+            viewer_id=user_id
+        )
+
+    except (psycopg2.Error, RuntimeError):
+        print("Unable to retrieve your profile from Neon.")
+        return
 
     if profile is None:
         print("Profile not found.")
         return
+
+    profile_id, username, display_name, bio = profile
 
     print("\n===== MY PROFILE =====")
 
@@ -26,27 +59,25 @@ def view_my_profile(account, store):
     print(f"Account Type: {account['role'].capitalize()}")
 
     print("\n--- PUBLIC INFORMATION ---")
-    print(f"Profile ID: {profile['id']}")
-    print(f"Username: {profile['display_name']}")
-    print(f"Bio: {profile['bio'] or 'Not set'}")
+    print(f"Username: {username}")
+    print(f"Display Name: {display_name}")
+    print(f"Bio: {bio or 'Not set'}")
 
-    print("\nYour private information is not shown "
-          "to other marketplace users.")
+    print(
+        "\nPrivate account information is not "
+        "included in public profiles."
+    )
 
-
-# =========================
-# EDIT PUBLIC PROFILE
-# =========================
 
 def edit_my_profile(account, store):
-    if account["role"] not in ("buyer", "seller"):
+    if account.get("role") not in ("buyer", "seller"):
         print("Access denied.")
         return
 
-    profile = store.profiles.get(account["email"])
+    user_id = account.get("user_id")
 
-    if profile is None:
-        print("Profile not found.")
+    if not user_id:
+        print("Account not found in Neon.")
         return
 
     while True:
@@ -57,59 +88,119 @@ def edit_my_profile(account, store):
 
         choice = input("Select an option: ").strip()
 
-        if choice == "1":
-            while True:
-                name = input(
-                    "New public display name (2-40 characters): "
-                ).strip()
+        if choice == "3":
+            return
 
-                if (
-                    2 <= len(name) <= 40
-                    and all(
-                        ord(ch) >= 32 and ord(ch) != 127
-                        for ch in name
-                    )
-                ):
-                    profile["display_name"] = name
-                    print("Display name updated!")
-                    break
+        elif choice == "1":
+            username = input(
+                "New username (3-30 characters, 0 to cancel): "
+            ).strip()
 
-                print("Enter 2-40 printable characters.")
+            if username == "0":
+                continue
+
+            valid = (
+                3 <= len(username) <= 30
+                and all(
+                    c.isascii() and (c.isalnum() or c == "_")
+                    for c in username
+                )
+            )
+
+            if not valid:
+                print(
+                    "Use 3-30 letters, numbers, and underscores."
+                )
+                continue
+
+            query = """
+                UPDATE public.profiles
+                SET username = %s,
+                    display_name = %s
+                WHERE user_id = %s::uuid
+                RETURNING profile_id
+            """
+
+            params = (
+                username,
+                username,
+                user_id
+            )
+
+            changed = "Username"
 
         elif choice == "2":
-            while True:
-                bio = input(
-                    "New public bio (max 250 characters, "
-                    "blank to clear): "
-                ).strip()
+            bio = input(
+                "New bio (max 250 characters, blank to clear): "
+            ).strip()
 
-                if (
-                    len(bio) <= 250
-                    and all(
-                        ord(ch) >= 32 and ord(ch) != 127
-                        for ch in bio
-                    )
-                ):
-                    profile["bio"] = bio
-                    print("Biography updated!")
-                    break
+            valid = (
+                len(bio) <= 250
+                and all(
+                    ord(c) >= 32 and ord(c) != 127
+                    for c in bio
+                )
+            )
 
-                print("Enter at most 250 printable characters.")
+            if not valid:
+                print("Enter up to 250 printable characters.")
+                continue
 
-        elif choice == "3":
-            return
+            query = """
+                UPDATE public.profiles
+                SET bio = %s
+                WHERE user_id = %s::uuid
+                RETURNING profile_id
+            """
+
+            params = (
+                bio,
+                user_id
+            )
+
+            changed = "Biography"
 
         else:
             print("Invalid selection.")
+            continue
+
+        try:
+            with database_connection(user_id=user_id) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                    result = cur.fetchone()
+
+        except psycopg2.IntegrityError:
+            print(
+                "That username is already taken "
+                "or the update was rejected."
+            )
+            continue
+
+        except (psycopg2.Error, RuntimeError):
+            print(
+                "Neon rejected the change. "
+                "Check profile grants and RLS."
+            )
+            continue
+
+        if result is None:
+            print("Profile not found or update not authorized.")
+            continue
+
+        print(f"{changed} updated successfully in Neon!")
 
 
-# =========================
-# VIEW PUBLIC SELLER PROFILE
-# =========================
+def view_seller_profile(store, account=None):
+    viewer_id = (
+        account.get("user_id")
+        if account
+        else None
+    )
 
-def view_seller_profile(store):
-    if not refresh_listings(store):
+    if not refresh_listings(store, viewer_id):
         return
+
     print("\n===== PUBLIC SELLER PROFILES =====")
 
     if not store.listings:
@@ -132,41 +223,47 @@ def view_seller_profile(store):
             return
 
         try:
-            listing_id = int(value)
+            listing_number = int(value)
         except ValueError:
             print("Enter a valid listing ID.")
             continue
 
-        listing = store.listings.get(listing_id)
+        listing = store.listings.get(listing_number)
 
         if listing is None:
             print("Listing not found.")
             continue
 
-        # Internal lookup only: do not reveal seller email
-        seller_email = listing["seller_email"]
-        profile = store.profiles.get(seller_email)
+        break
 
-        if profile is None:
-            print("Public profile unavailable.")
-            return
+    try:
+        profile = _load_profile(
+            listing["seller_id"],
+            viewer_id=viewer_id
+        )
 
-        print("\n===== SELLER PUBLIC PROFILE =====")
-        print(f"Profile ID: {profile['id']}")
-        print(f"Seller: {profile['display_name']}")
-        print(f"Bio: {profile['bio'] or 'No biography'}")
-        print(f"Product: {listing['name']}")
-        print("================================")
-
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Unable to retrieve public seller profile from Neon."
+        )
         return
 
+    if profile is None:
+        print("Public seller profile unavailable.")
+        return
 
-# =========================
-# PROFILE MENU
-# =========================
+    profile_id, username, display_name, bio = profile
+
+    print("\n===== SELLER PUBLIC PROFILE =====")
+    print(f"Seller: {display_name}")
+    print(f"Username: {username}")
+    print(f"Bio: {bio or 'No biography'}")
+    print(f"Product: {listing['name']}")
+    print("================================")
+
 
 def profiles_menu(account, store):
-    if account["role"] not in ("buyer", "seller"):
+    if account.get("role") not in ("buyer", "seller"):
         print("Profile access denied.")
         return
 
@@ -186,7 +283,10 @@ def profiles_menu(account, store):
             edit_my_profile(account, store)
 
         elif choice == "3":
-            view_seller_profile(store)
+            view_seller_profile(
+                store,
+                account=account
+            )
 
         elif choice == "4":
             return

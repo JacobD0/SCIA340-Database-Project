@@ -1,4 +1,3 @@
-
 """Buyer and seller menus for the marketplace."""
 
 from listings import (
@@ -7,7 +6,13 @@ from listings import (
     edit_listing,
     refresh_listings
 )
-from orders import place_order, view_orders, fulfill_order
+
+from orders import (
+    place_order,
+    view_orders,
+    fulfill_order
+)
+
 from payments import view_payment_history
 from messages import messages_menu
 from reviews import reviews_menu, view_product_reviews
@@ -15,13 +20,7 @@ from support import support_menu
 from profiles import profiles_menu
 
 
-# =========================
-# VIEW SELLER'S OWN LISTINGS
-# =========================
-
 def view_my_listings(account, store):
-    """Show only listings owned by the logged-in seller."""
-
     user_id = account.get("user_id")
 
     if not user_id:
@@ -36,7 +35,6 @@ def view_my_listings(account, store):
     found = False
 
     for listing in store.listings.values():
-
         if listing["seller_id"] != user_id:
             continue
 
@@ -55,10 +53,6 @@ def view_my_listings(account, store):
 
     print("======================================")
 
-
-# =========================
-# BUYER MENU
-# =========================
 
 def buyer_menu(account, store):
     while True:
@@ -109,10 +103,6 @@ def buyer_menu(account, store):
             print("\nInvalid selection.")
 
 
-# =========================
-# SELLER MENU
-# =========================
-
 def seller_menu(account, store):
     while True:
         print("\n========== SELLER MENU ==========")
@@ -150,7 +140,7 @@ def seller_menu(account, store):
             messages_menu(account, store)
 
         elif choice == "7":
-            view_product_reviews(store)
+            view_product_reviews(account, store)
 
         elif choice == "8":
             support_menu(account, store)

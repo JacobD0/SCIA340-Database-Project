@@ -1,8 +1,10 @@
+"""Persistent marketplace support cases backed by Neon."""
 
-"""Marketplace support cases with reporter-only access."""
+import psycopg2
 
-from datetime import datetime, timezone
+from database import database_connection
 from orders import refresh_orders
+
 
 CASE_CATEGORIES = {
     "1": "Order Not Received",
@@ -13,246 +15,239 @@ CASE_CATEGORIES = {
 }
 
 
-def can_access_case(account, case):
-    """Reporter access. Staff access will be added later."""
-    return (
-        account["role"] in ("buyer", "seller")
-        and case["reporter_email"] == account["email"]
-    )
+def _pretty_status(status):
+    return str(
+        status or "Unknown"
+    ).replace("_", " ").title()
 
 
 def get_my_orders(account, store):
-    """Find orders involving the signed-in account."""
-   
     if not refresh_orders(account, store):
         return []
-  
-    my_orders = []
 
-    for order in store.orders.values():
-        if account["role"] == "buyer":
-            if order["buyer_email"] == account["email"]:
-                my_orders.append(order)
-
-        elif account["role"] == "seller":
-            if order["seller_email"] == account["email"]:
-                my_orders.append(order)
-
-    return my_orders
+    return list(store.orders.values())
 
 
-# =========================
-# CREATE SUPPORT CASE
-# =========================
+def _load_my_cases(account):
+    user_id = account.get("user_id")
+
+    if not user_id:
+        raise RuntimeError("Neon account required.")
+
+    with database_connection(user_id=user_id) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    case_id::text,
+                    order_id::text,
+                    case_description,
+                    case_status,
+                    assigned_staff_id::text,
+                    resolution_text,
+                    created_at
+                FROM public.support_cases
+                WHERE reporting_user_id = %s::uuid
+                ORDER BY created_at DESC
+                """,
+                (user_id,)
+            )
+
+            return cur.fetchall()
+
 
 def open_support_case(account, store):
-    if account["role"] not in ("buyer", "seller"):
+    if account.get("role") not in ("buyer", "seller"):
         print("Support case creation denied.")
+        return
+
+    user_id = account.get("user_id")
+
+    if not user_id:
+        print("Please sign in using a Neon account.")
+        return
+
+    orders = get_my_orders(account, store)
+
+    if not orders:
+        print("You have no accessible orders to report.")
         return
 
     print("\n===== OPEN SUPPORT CASE =====")
 
-    my_orders = get_my_orders(account, store)
-
-    if not my_orders:
-        print("You have no orders to report.")
-        return
-
-    print("\nYour Orders:")
-
-    for order in my_orders:
-        print("-----------------------------")
-        print(f"Order ID: {order['id']}")
-        print(f"Product: {order['product_name']}")
-        print(f"Status: {order['status']}")
-
-    while True:
-        value = input(
-            "\nEnter Order ID (0 to cancel): "
-        ).strip()
-
-        if value == "0":
-            return
-
-        try:
-            order_id = int(value)
-        except ValueError:
-            print("Enter a valid Order ID.")
-            continue
-
-        order = store.orders.get(order_id)
-
-        # Verify the account is involved in this order
-        if order is None or not any(
-            item["id"] == order_id for item in my_orders
-        ):
-            print("Order not found or access denied.")
-            continue
-
-        # Prevent duplicate unresolved cases for this reporter/order
-        duplicate = any(
-            case["order_id"] == order_id
-            and case["reporter_email"] == account["email"]
-            and case["status"] in ("Open", "In Progress")
-            for case in store.support_cases.values()
+    for order in orders:
+        print(
+            f"Order #{order['id']}: "
+            f"{order['product_name']} "
+            f"({order['status']})"
         )
 
-        if duplicate:
-            print("You already have an unresolved case for this order.")
-            continue
+    by_number = {
+        str(o["id"]): o
+        for o in orders
+    }
 
-        break
-
-    # Choose a problem category
     while True:
-        print("\n===== ISSUE CATEGORY =====")
+        choice = input(
+            "Order number (0 to cancel): "
+        ).strip()
 
-        for number, category in CASE_CATEGORIES.items():
-            print(f"{number}. {category}")
+        if choice == "0":
+            return
 
-        choice = input("Select category: ").strip()
+        order = by_number.get(choice)
 
-        if choice in CASE_CATEGORIES:
-            category = CASE_CATEGORIES[choice]
+        if order:
+            break
+
+        print("Choose one of your listed orders.")
+
+    print("\n===== ISSUE CATEGORY =====")
+
+    for number, label in CASE_CATEGORIES.items():
+        print(f"{number}. {label}")
+
+    while True:
+        category = CASE_CATEGORIES.get(
+            input("Category: ").strip()
+        )
+
+        if category:
             break
 
         print("Invalid category.")
 
-    # Get problem description
     while True:
         description = input(
-            "\nDescribe the problem (max 1000 characters): "
+            "Describe the problem (max 1000 characters): "
         ).strip()
 
-        if not description:
-            print("Description cannot be empty.")
-            continue
+        valid = (
+            1 <= len(description) <= 1000
+            and all(
+                ord(c) >= 32 and ord(c) != 127
+                for c in description
+            )
+        )
 
-        if len(description) > 1000:
-            print("Description must be 1000 characters or less.")
-            continue
-
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in description):
-            print("Description contains invalid control characters.")
-            continue
-
-        break
-
-    # Confirm before submitting
-    print("\n===== CASE SUMMARY =====")
-    print(f"Order ID: {order_id}")
-    print(f"Category: {category}")
-    print(f"Description: {description}")
-
-    while True:
-        confirm = input(
-            "Submit this support case? (y/n): "
-        ).strip().lower()
-
-        if confirm == "n":
-            print("Case cancelled.")
-            return
-
-        if confirm == "y":
+        if valid:
             break
 
-        print("Please enter y or n.")
+        print("Use 1-1000 printable characters.")
 
-    case_id = store.next_case_id
-    store.next_case_id += 1
+    confirm = input(
+        "Submit this support case? (y/n): "
+    ).strip().lower()
 
-    store.support_cases[case_id] = {
-        "id": case_id,
-        "order_id": order_id,
-        "reporter_email": account["email"],
-        "category": category,
-        "description": description,
-        "status": "Open",
-        "assigned_staff_email": None,
-        "resolution": None,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
+    if confirm != "y":
+        print("Case cancelled.")
+        return
 
-    print("\nSupport case submitted successfully!")
+    body = f"Category: {category}\n\n{description}"
+
+    try:
+        with database_connection(user_id=user_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO public.support_cases (
+                        reporting_user_id,
+                        order_id,
+                        case_description,
+                        case_status
+                    )
+                    VALUES (
+                        %s::uuid,
+                        %s::uuid,
+                        %s,
+                        'open'
+                    )
+                    RETURNING case_id::text
+                    """,
+                    (
+                        user_id,
+                        order["database_id"],
+                        body
+                    )
+                )
+
+                case_id = cur.fetchone()[0]
+
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Neon denied or could not save the case. "
+            "Check support-case grants and RLS."
+        )
+        return
+
+    print("\nSupport case saved in Neon!")
     print(f"Case ID: {case_id}")
     print("Status: Open")
-    print("Your case is awaiting support assignment.")
 
-
-# =========================
-# VIEW MY SUPPORT CASES
-# =========================
 
 def view_support_cases(account, store):
-    if account["role"] not in ("buyer", "seller"):
+    if account.get("role") not in ("buyer", "seller"):
         print("Access denied.")
+        return
+
+    try:
+        cases = _load_my_cases(account)
+
+    except (psycopg2.Error, RuntimeError):
+        print("Unable to load your cases from Neon.")
+        return
+
+    if not cases:
+        print("You have no support cases.")
         return
 
     print("\n===== MY SUPPORT CASES =====")
 
-    my_cases = [
-        case
-        for case in store.support_cases.values()
-        if can_access_case(account, case)
-    ]
-
-    if not my_cases:
-        print("You have no support cases.")
-        return
-
-    for case in my_cases:
-        print("-----------------------------")
-        print(f"Case ID: {case['id']}")
-        print(f"Order ID: {case['order_id']}")
-        print(f"Category: {case['category']}")
-        print(f"Status: {case['status']}")
+    for number, case in enumerate(cases, 1):
+        print(
+            f"{number}. {_pretty_status(case[3])} "
+            f"| Order {case[1]} "
+            f"| {case[0]}"
+        )
 
     while True:
-        value = input(
-            "\nEnter Case ID to view (0 to return): "
+        choice = input(
+            "Choose case number (0 to return): "
         ).strip()
 
-        if value == "0":
+        if choice == "0":
             return
 
-        try:
-            case_id = int(value)
-        except ValueError:
-            print("Enter a valid Case ID.")
-            continue
+        if (
+            choice.isdecimal()
+            and 1 <= int(choice) <= len(cases)
+        ):
+            case = cases[int(choice) - 1]
+            break
 
-        case = store.support_cases.get(case_id)
+        print("Invalid selection.")
 
-        # Check authorization before displaying private details
-        if case is None or not can_access_case(account, case):
-            print("Case not found.")
-            continue
+    print("\n===== SUPPORT CASE DETAILS =====")
+    print(f"Case ID: {case[0]}")
+    print(f"Order ID: {case[1]}")
+    print(f"Status: {_pretty_status(case[3])}")
+    print(f"Created: {case[6]}")
 
-        print("\n===== SUPPORT CASE DETAILS =====")
-        print(f"Case ID: {case['id']}")
-        print(f"Order ID: {case['order_id']}")
-        print(f"Category: {case['category']}")
-        print(f"Status: {case['status']}")
-        print(f"Created: {case['created_at']}")
-        print(f"Description: {case['description']}")
+    assigned = (
+        "Assigned"
+        if case[4]
+        else "Awaiting assignment"
+    )
 
-        if case["assigned_staff_email"] is None:
-            print("Assigned Staff: Awaiting assignment")
-        else:
-            print("Assigned Staff: Assigned")
+    print(f"Assigned staff: {assigned}")
+    print(f"Description: {case[2]}")
 
-        if case["resolution"] is not None:
-            print(f"Resolution: {case['resolution']}")
+    if case[5]:
+        print(f"Resolution: {case[5]}")
 
-        return
-
-
-# =========================
-# SUPPORT MENU
-# =========================
 
 def support_menu(account, store):
-    if account["role"] not in ("buyer", "seller"):
+    if account.get("role") not in ("buyer", "seller"):
         print("Access denied.")
         return
 
@@ -260,9 +255,11 @@ def support_menu(account, store):
         print("\n===== SUPPORT CENTER =====")
         print("1. Open Support Case")
         print("2. View My Support Cases")
-        print("3. Return to Previous Menu")
+        print("3. Return")
 
-        choice = input("Select an option (1-3): ").strip()
+        choice = input(
+            "Select an option (1-3): "
+        ).strip()
 
         if choice == "1":
             open_support_case(account, store)

@@ -1,291 +1,318 @@
+"""Persistent administrator operations backed by Neon."""
 
-"""Restricted demo administrator operations."""
-
-import hashlib
-import os
 from getpass import getpass
 
-from audit import record_event, audit_menu
+import psycopg2
+
+from database import database_connection
+from audit import audit_menu
 
 
-# =========================
-# CREATE INTERNAL ACCOUNT
-# =========================
+def setup_demo_admin(store):
+    # Permanent administrator accounts are stored in Neon.
+    return
 
-def create_account_record(store, role, heading):
-    print(f"\n===== {heading} =====")
 
-    while True:
-        name = input("Display name (0 to cancel): ").strip()
+def _token(account):
+    valid = (
+        account.get("role") == "admin"
+        and account.get("active", True)
+        and account.get("session_token")
+    )
 
-        if name == "0":
-            return None
+    if not valid:
+        print(
+            "Access denied. Sign in using "
+            "a permanent Neon administrator account."
+        )
+        return None
 
-        if name:
-            break
+    return account["session_token"]
 
-        print("Name cannot be empty.")
 
-    while True:
-        email = input(
-            "Synthetic email (0 to cancel): "
-        ).strip().lower()
+def create_staff_account(account, store, role):
+    token = _token(account)
 
-        if email == "0":
-            return None
+    if not token or role not in ("support", "auditor"):
+        return
 
-        parts = email.split("@")
+    name = input(
+        "Employee display name (0 to cancel): "
+    ).strip()
 
-        if (
-            len(parts) != 2
-            or not parts[0]
-            or "." not in parts[1]
-            or " " in email
-        ):
-            print("Enter a valid fictional email.")
+    if name == "0" or not 1 <= len(name) <= 80:
+        return
 
-        elif email in store.accounts:
-            print("That email is already registered.")
+    email = input(
+        "Synthetic employee email: "
+    ).strip().lower()
 
-        else:
-            break
+    if "@" not in email:
+        print("Invalid email.")
+        return
 
     while True:
         password = getpass(
-            "Create test password (12+ characters): "
+            f"Password for {role} account (12-72 bytes): "
         )
 
-        if len(password) < 12:
-            print("Password must be at least 12 characters.")
+        if not (
+            12 <= len(password.encode("utf-8")) <= 72
+        ):
+            print("Password must be 12-72 bytes.")
             continue
 
-        confirmation = getpass("Confirm test password: ")
+        confirmation = getpass("Confirm password: ")
 
         if password == confirmation:
             break
 
         print("Passwords do not match.")
 
-    salt = os.urandom(16)
+    try:
+        with database_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT public.internal_admin_create_account(
+                        %s,
+                        %s,
+                        %s,
+                        %s,
+                        %s
+                    )
+                    """,
+                    (
+                        token,
+                        email,
+                        name,
+                        role,
+                        password
+                    )
+                )
 
-    password_hash = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt,
-        600000
-    )
+                created = cur.fetchone()[0]
 
-    store.accounts[email] = {
-        "name": name,
-        "email": email,
-        "role": role,
-        "salt": salt,
-        "password_hash": password_hash,
-        "active": True,
-    }
-
-    print(f"{role.capitalize()} account created: {email}")
-    return email
-
-
-# =========================
-# INITIAL DEMO ADMIN SETUP
-# =========================
-
-def setup_demo_admin(store):
-    print("\n===== OPTIONAL LOCAL DEMO ADMIN SETUP =====")
-    print("For trusted course testing only.")
-    print("Accounts reset when the program exits.")
-
-    choice = input(
-        "Create a temporary administrator? (y/n): "
-    ).strip().lower()
-
-    if choice != "y":
-        return
-
-    email = create_account_record(
-        store, "admin", "CREATE DEMO ADMIN"
-    )
-
-    if email:
-        record_event(
-            store,
-            email,
-            "ADMIN_BOOTSTRAP",
-            "administrator account"
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Account creation denied. "
+            "Check duplicate email, session, and SQL setup."
         )
-
-
-# =========================
-# CREATE STAFF OR AUDITOR
-# =========================
-
-def create_staff_account(account, store, role):
-    if account["role"] != "admin":
-        print("Access denied.")
         return
 
-    if role not in ("support", "auditor"):
-        print("Invalid internal account role.")
-        return
+    finally:
+        del password
 
-    email = create_account_record(
-        store, role, f"CREATE {role.upper()} ACCOUNT"
+    print(
+        f"{role.capitalize()} account created in Neon."
     )
+    print(f"Internal user ID: {created}")
 
-    if email:
-        record_event(
-            store,
-            account["email"],
-            "ACCOUNT_CREATED",
-            f"{role}:{email}"
-        )
-
-
-# =========================
-# ASSIGN SUPPORT CASES
-# =========================
 
 def assign_case(account, store):
-    if account["role"] != "admin":
-        print("Access denied.")
-        return
+    token = _token(account)
 
-    print("\n===== ASSIGN SUPPORT CASE =====")
-
-    available = [
-        case for case in store.support_cases.values()
-        if case["status"] != "Resolved"
-    ]
-
-    if not available:
-        print("No open cases to assign.")
-        return
-
-    for case in available:
-        assignment = (
-            case["assigned_staff_email"] or "Unassigned"
-        )
-
-        print(
-            f"Case #{case['id']} | {case['status']} "
-            f"| Assigned: {assignment}"
-        )
-
-    value = input("Case ID (0 to cancel): ").strip()
-
-    if value == "0":
+    if not token:
         return
 
     try:
-        case_id = int(value)
+        with database_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT *
+                    FROM public.internal_admin_list_cases(%s)
+                    """,
+                    (token,)
+                )
 
-    except ValueError:
-        print("Invalid case ID.")
+                cases = cur.fetchall()
+
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Unable to list cases; session may be expired."
+        )
         return
 
-    case = store.support_cases.get(case_id)
+    print("\n===== ASSIGN / REASSIGN SUPPORT CASE =====")
 
-    if case is None or case["status"] == "Resolved":
-        print("Case not available.")
+    if not cases:
+        print("No assignable cases.")
         return
 
-    email = input(
-        "Support employee email: "
+    for number, case in enumerate(cases, 1):
+        case_id, status, staff_id, created_at = case
+
+        assigned = (
+            "Assigned"
+            if staff_id
+            else "Unassigned"
+        )
+
+        print(
+            f"{number}. Case {case_id} "
+            f"| {status.title()} "
+            f"| {assigned}"
+        )
+
+    choice = input(
+        "Case number (0 to cancel): "
+    ).strip()
+
+    if choice == "0":
+        return
+
+    if not (
+        choice.isdecimal()
+        and 1 <= int(choice) <= len(cases)
+    ):
+        print("Invalid case number.")
+        return
+
+    case_id = cases[int(choice) - 1][0]
+
+    staff_email = input(
+        "Active support employee email: "
     ).strip().lower()
 
-    staff = store.accounts.get(email)
+    confirm = input(
+        f"Assign case to {staff_email}? (y/n): "
+    ).strip().lower()
 
-    if (
-        staff is None
-        or staff["role"] != "support"
-        or not staff.get("active", True)
-    ):
-        print("No active support employee with that email.")
+    if confirm != "y":
         return
 
-    case["assigned_staff_email"] = email
+    try:
+        with database_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT public.internal_admin_assign_case(
+                        %s,
+                        %s::uuid,
+                        %s
+                    )
+                    """,
+                    (
+                        token,
+                        str(case_id),
+                        staff_email
+                    )
+                )
 
-    record_event(
-        store,
-        account["email"],
-        "CASE_ASSIGNED",
-        f"case:{case_id} -> support:{email}"
-    )
+                success = cur.fetchone()[0]
 
-    print(f"Case #{case_id} assigned to {email}.")
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Assignment denied. "
+            "Check case, employee, and session."
+        )
+        return
 
+    if success:
+        print("Case assignment saved in Neon.")
 
-# =========================
-# ENABLE OR DISABLE ACCOUNTS
-# =========================
 
 def change_account_status(account, store):
-    if account["role"] != "admin":
-        print("Access denied.")
+    token = _token(account)
+
+    if not token:
+        return
+
+    try:
+        with database_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT *
+                    FROM public.internal_admin_list_users(%s)
+                    """,
+                    (token,)
+                )
+
+                users = cur.fetchall()
+
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Unable to list accounts; "
+            "session may be expired."
+        )
         return
 
     print("\n===== ACCOUNT STATUS =====")
 
-    for email, user in store.accounts.items():
-        state = (
-            "Active" if user.get("active", True)
-            else "Disabled"
+    for number, user in enumerate(users, 1):
+        user_id, email, role, status = user
+
+        print(
+            f"{number}. {email} | {role} | {status}"
         )
 
-        print(f"{email} | {user['role']} | {state}")
+    choice = input(
+        "Account number (0 to cancel): "
+    ).strip()
 
-    email = input(
-        "Account email (0 to cancel): "
-    ).strip().lower()
-
-    if email == "0":
+    if choice == "0":
         return
 
-    user = store.accounts.get(email)
-
-    if user is None:
-        print("Account not found.")
+    if not (
+        choice.isdecimal()
+        and 1 <= int(choice) <= len(users)
+    ):
+        print("Invalid account number.")
         return
 
-    if user["role"] == "admin":
-        print("Administrator accounts cannot be changed here.")
+    user_id, email, role, status = users[int(choice) - 1]
+
+    if status == "closed":
+        print(
+            "Closed accounts cannot be reopened through this menu."
+        )
         return
 
-    new_state = not user.get("active", True)
-    action = "Enable" if new_state else "Disable"
+    new_status = (
+        "suspended"
+        if status == "active"
+        else "active"
+    )
 
     confirm = input(
-        f"{action} this account? (y/n): "
+        f"Set {email} to {new_status}? (y/n): "
     ).strip().lower()
 
     if confirm != "y":
-        print("No change made.")
         return
 
-    user["active"] = new_state
+    try:
+        with database_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT public.internal_admin_set_status(
+                        %s,
+                        %s::uuid,
+                        %s
+                    )
+                    """,
+                    (
+                        token,
+                        str(user_id),
+                        new_status
+                    )
+                )
 
-    record_event(
-        store,
-        account["email"],
-        "ACCOUNT_ENABLED" if new_state else "ACCOUNT_DISABLED",
-        f"account:{email}"
-    )
+                success = cur.fetchone()[0]
 
-    print(
-        f"Account {email} is now "
-        f"{'active' if new_state else 'disabled'}."
-    )
+    except (psycopg2.Error, RuntimeError):
+        print("Status change denied by Neon.")
+        return
 
+    if success:
+        print(f"{email} is now {new_status}.")
 
-# =========================
-# ADMINISTRATOR MENU
-# =========================
 
 def admin_menu(account, store):
-    if account["role"] != "admin":
-        print("Access denied.")
+    if not _token(account):
         return
 
     while True:
@@ -293,17 +320,27 @@ def admin_menu(account, store):
         print("1. Create Support Employee")
         print("2. Create Auditor")
         print("3. Assign or Reassign Support Case")
-        print("4. Enable or Disable Account")
+        print("4. Suspend or Reactivate Account")
         print("5. View Security Audit Events")
         print("6. Log Out")
 
-        choice = input("Select an option: ").strip()
+        choice = input(
+            "Select an option (1-6): "
+        ).strip()
 
         if choice == "1":
-            create_staff_account(account, store, "support")
+            create_staff_account(
+                account,
+                store,
+                "support"
+            )
 
         elif choice == "2":
-            create_staff_account(account, store, "auditor")
+            create_staff_account(
+                account,
+                store,
+                "auditor"
+            )
 
         elif choice == "3":
             assign_case(account, store)
@@ -315,7 +352,6 @@ def admin_menu(account, store):
             audit_menu(account, store)
 
         elif choice == "6":
-            print("Administrator logged out.")
             return
 
         else:

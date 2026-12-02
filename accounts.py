@@ -1,19 +1,19 @@
+"""Marketplace registration and login using Neon.
 
-"""Marketplace accounts connected to Neon PostgreSQL."""
+Buyers/sellers use PBKDF2 authentication. Internal users
+(admin/support/auditor) authenticate through PostgreSQL
+and receive a 30-minute database-backed session token.
+"""
 
+import getpass
 import hashlib
 import hmac
 import os
 import uuid
-import getpass
 
 import psycopg2
 from database import database_connection
 
-
-# =========================
-# PASSWORD HELPERS
-# =========================
 
 def hash_password(password, salt):
     return hashlib.pbkdf2_hmac(
@@ -25,49 +25,42 @@ def hash_password(password, salt):
 
 
 def verify_password(password, salt, stored_hash):
-    attempted_hash = hash_password(password, salt)
+    attempt = hash_password(password, salt)
 
     if isinstance(stored_hash, str):
         return hmac.compare_digest(
-            attempted_hash.hex(),
+            attempt.hex(),
             stored_hash
         )
 
     return hmac.compare_digest(
-        attempted_hash,
+        attempt,
         bytes(stored_hash)
     )
 
 
-# =========================
-# ACCOUNT REGISTRATION
-# =========================
-
 def register_account(store):
     print("\n=== Create Marketplace Account ===")
 
-    # Collect private name
     while True:
         name = input("Enter your full name: ").strip()
-
         if 1 <= len(name) <= 80:
             break
+        print("Name must be 1-80 characters.")
 
-        print("Name must be between 1 and 80 characters.")
-
-    # Collect username and check Neon
     while True:
         username = input("Choose a username: ").strip()
 
-        if not 3 <= len(username) <= 30:
-            print("Username must be 3-30 characters.")
-            continue
+        valid = (
+            3 <= len(username) <= 30
+            and all(
+                c.isascii() and (c.isalnum() or c == "_")
+                for c in username
+            )
+        )
 
-        if not all(
-            ch.isascii() and (ch.isalnum() or ch == "_")
-            for ch in username
-        ):
-            print("Use only letters, numbers, and underscores.")
+        if not valid:
+            print("Use 3-30 letters, numbers, and underscores.")
             continue
 
         try:
@@ -77,12 +70,11 @@ def register_account(store):
                         """
                         SELECT 1
                         FROM public.profiles
-                        WHERE LOWER(username) = LOWER(%s)
+                        WHERE lower(username) = lower(%s)
                         LIMIT 1
                         """,
                         (username,)
                     )
-
                     exists = cur.fetchone()
 
         except (psycopg2.Error, RuntimeError):
@@ -91,56 +83,39 @@ def register_account(store):
 
         if exists:
             print("That username is already taken.")
-            continue
+        else:
+            break
 
-        break
-
-    # Collect email
     while True:
         email = input("Enter your email: ").strip().lower()
         parts = email.split("@")
 
-        if (
-            len(parts) != 2
-            or not parts[0]
-            or not parts[1]
-            or "." not in parts[1]
-            or parts[1].startswith(".")
-            or parts[1].endswith(".")
-            or any(ch.isspace() for ch in email)
-        ):
-            print("Please enter a valid email address.")
-            continue
+        valid = (
+            len(parts) == 2
+            and parts[0]
+            and "." in parts[1]
+            and not parts[1].startswith(".")
+            and not parts[1].endswith(".")
+            and not any(ch.isspace() for ch in email)
+        )
 
-        if email in store.accounts:
-            print("That email is already in use.")
-            continue
-
-        # Email uniqueness is enforced by the database.
-        # We no longer query the protected users table directly.
-        break
-
-    # Collect account type
-    while True:
-        print("\nAccount types:")
-        print("1. Buyer")
-        print("2. Seller")
-
-        choice = input(
-            "Choose account type (1 or 2): "
-        ).strip()
-
-        if choice == "1":
-            role = "buyer"
+        if valid:
             break
 
-        elif choice == "2":
-            role = "seller"
+        print("Please enter a valid email address.")
+
+    while True:
+        print("\n1. Buyer")
+        print("2. Seller")
+
+        value = input("Choose account type (1-2): ").strip()
+
+        if value in ("1", "2"):
+            role = "buyer" if value == "1" else "seller"
             break
 
         print("Invalid selection.")
 
-    # Collect password
     while True:
         password = getpass.getpass(
             "Create a password (minimum 12 characters): "
@@ -150,39 +125,28 @@ def register_account(store):
             print("Password must be at least 12 characters.")
             continue
 
-        confirm_password = getpass.getpass(
-            "Confirm your password: "
-        )
+        if getpass.getpass("Confirm your password: ") == password:
+            break
 
-        if password != confirm_password:
-            print("Passwords do not match. Try again.")
-            continue
+        print("Passwords do not match. Try again.")
 
-        break
-
-    # Hash password
     salt = os.urandom(16)
     password_hash = hash_password(password, salt)
+    del password
 
-    # Generate UUIDs
     user_id = str(uuid.uuid4())
     profile_id = str(uuid.uuid4())
-
-    # =========================
-    # SAVE ACCOUNT USING SQL FUNCTION
-    # =========================
 
     try:
         with database_connection() as conn:
             with conn.cursor() as cur:
-
                 cur.execute(
                     """
                     SELECT user_id, profile_id
                     FROM public.register_marketplace_user(
                         %s, %s, %s, %s, %s,
                         %s, %s, %s, %s, %s
-                    );
+                    )
                     """,
                     (
                         user_id,
@@ -202,33 +166,26 @@ def register_account(store):
 
                 if result is None:
                     raise RuntimeError(
-                        "Registration function returned no result."
+                        "Registration returned no result."
                     )
 
                 user_id = str(result[0])
                 profile_id = str(result[1])
 
-    except psycopg2.IntegrityError as error:
-        print("\nDatabase rejected registration.")
-
-        if error.diag.constraint_name:
-            print("Constraint:", error.diag.constraint_name)
-        else:
-            print("The email or username may already be in use.")
-
+    except psycopg2.IntegrityError:
+        print(
+            "Registration rejected. Email or username "
+            "may already be in use."
+        )
         return
 
-    except psycopg2.Error as error:
-        print("\nDatabase registration failed.")
-        print("SQLSTATE:", error.pgcode)
-        print("Error type:", type(error).__name__)
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Registration failed. "
+            "Check Neon permissions and constraints."
+        )
         return
 
-    except RuntimeError as error:
-        print("\nRegistration error:", error)
-        return
-
-    # Keep temporary compatibility with existing CLI modules
     store.accounts[email] = {
         "user_id": user_id,
         "name": name,
@@ -247,16 +204,10 @@ def register_account(store):
     }
 
     print("\nAccount created successfully in Neon!")
-    print(f"Private Name: {name}")
     print(f"Username: {username}")
     print(f"Email: {email}")
     print(f"Account Type: {role.capitalize()}")
-    print(f"Profile ID: {profile_id}")
 
-
-# =========================
-# ACCOUNT LOGIN
-# =========================
 
 def login(store):
     print("\n=== Marketplace Login ===")
@@ -271,108 +222,135 @@ def login(store):
 
         password = getpass.getpass("Enter your password: ")
 
-        # Temporary local administrator/staff support
-        local = store.accounts.get(email)
-
-        if (
-            local is not None
-            and local["role"] in ("admin", "support", "auditor")
-        ):
-            if verify_password(
-                password,
-                local["salt"],
-                local["password_hash"]
-            ):
-                if not local.get("active", True):
-                    print("This account is disabled.")
-                    return None
-
-                print("\nLogin successful!")
-                return local
-
-            print("Invalid email or password.")
-            continue
-
-        # Retrieve account and profile using restricted SQL function
         try:
             with database_connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
-                        """
-                        SELECT *
-                        FROM public.get_login_account(%s);
-                        """,
+                        "SELECT * FROM public.get_login_account(%s)",
                         (email,)
                     )
-
                     row = cur.fetchone()
 
         except (psycopg2.Error, RuntimeError):
             print("Could not check login with Neon.")
             return None
 
-        if row is None:
-            print("Invalid email or password.")
-            continue
+        if row is not None:
+            (
+                user_id,
+                db_email,
+                stored_hash,
+                salt,
+                role,
+                status,
+                private_name,
+                profile_id,
+                username,
+                display_name,
+                bio
+            ) = row
 
-        (
-            user_id,
-            db_email,
-            stored_hash,
-            salt,
-            role,
-            status,
-            private_name,
-            profile_id,
-            username,
-            display_name,
-            bio
-        ) = row
+            if salt is None or not verify_password(
+                password,
+                salt,
+                stored_hash
+            ):
+                print("Invalid email or password.")
+                continue
 
-        # Verify password against Neon record
-        if salt is None or not verify_password(
-            password, salt, stored_hash
-        ):
-            print("Invalid email or password.")
-            continue
+            if str(status).lower() != "active":
+                print("This account is suspended or deactivated.")
+                return None
 
-        # Check account status
-        if str(status).lower() != "active":
-            print("This account is suspended or deactivated.")
-            return None
-
-        # Respect temporary local disabling until migrated
-        if local is not None and not local.get("active", True):
-            print("This account is disabled.")
-            return None
-
-        # Create authenticated account object
-        account = {
-            "user_id": str(user_id),
-            "name": private_name or "Marketplace User",
-            "email": db_email,
-            "role": str(role).lower(),
-            "salt": bytes(salt),
-            "password_hash": bytes.fromhex(stored_hash),
-            "active": True
-        }
-
-        # Temporary compatibility for remaining features
-        store.accounts[db_email] = account
-
-        if profile_id is not None:
-            store.profiles[db_email] = {
-                "id": str(profile_id),
-                "username": username,
-                "display_name": display_name,
-                "bio": bio or ""
+            account = {
+                "user_id": str(user_id),
+                "name": private_name or "Marketplace User",
+                "email": db_email,
+                "role": str(role).lower(),
+                "salt": bytes(salt),
+                "password_hash": bytes.fromhex(stored_hash),
+                "active": True
             }
 
-        print("\nLogin successful!")
+            store.accounts[db_email] = account
 
-        if display_name:
-            print(f"Welcome, {display_name}!")
-        else:
-            print(f"Welcome, {account['name']}!")
+            if profile_id is not None:
+                store.profiles[db_email] = {
+                    "id": str(profile_id),
+                    "username": username,
+                    "display_name": display_name,
+                    "bio": bio or ""
+                }
 
-        return account
+            print("\nLogin successful!")
+            print(
+                f"Welcome, {display_name or account['name']}!"
+            )
+            return account
+
+        try:
+            with database_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT
+                            user_id::text,
+                            account_type,
+                            private_name,
+                            session_token
+                        FROM public.internal_login(%s, %s)
+                        """,
+                        (email, password)
+                    )
+                    internal = cur.fetchone()
+
+        except (psycopg2.Error, RuntimeError):
+            print(
+                "Internal account sign-in unavailable. "
+                "Check the Step 2B SQL migration."
+            )
+            return None
+
+        finally:
+            del password
+
+        if internal is None:
+            print("Invalid email or password.")
+            continue
+
+        user_id, role, name, token = internal
+
+        print("\nInternal account login successful!")
+
+        return {
+            "user_id": user_id,
+            "name": name,
+            "email": email,
+            "role": role,
+            "active": True,
+            "session_token": token
+        }
+
+
+def logout_internal(account):
+    token = account.get("session_token")
+
+    if not token:
+        return
+
+    try:
+        with database_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT public.internal_logout(%s)",
+                    (token,)
+                )
+
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Session logout failed; "
+            "the token will expire automatically."
+        )
+
+    finally:
+        account["session_token"] = None

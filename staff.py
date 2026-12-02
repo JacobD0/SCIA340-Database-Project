@@ -1,15 +1,29 @@
+"""Persistent support staff workflow using Neon sessions."""
 
-"""Support employees can access only assigned cases."""
+import psycopg2
 
-from audit import record_event
+from database import database_connection
+
+
+def _token(account):
+    valid = (
+        account.get("role") == "support"
+        and account.get("active", True)
+        and account.get("session_token")
+    )
+
+    if not valid:
+        print(
+            "Access denied. Sign in using "
+            "your Neon support account."
+        )
+        return None
+
+    return account["session_token"]
 
 
 def support_staff_menu(account, store):
-    if (
-        account["role"] != "support"
-        or not account.get("active", True)
-    ):
-        print("Access denied.")
+    if not _token(account):
         return
 
     while True:
@@ -23,7 +37,6 @@ def support_staff_menu(account, store):
             view_assigned_cases(account, store)
 
         elif choice == "2":
-            print("Support employee logged out.")
             return
 
         else:
@@ -31,86 +44,93 @@ def support_staff_menu(account, store):
 
 
 def view_assigned_cases(account, store):
-    if (
-        account["role"] != "support"
-        or not account.get("active", True)
-    ):
-        print("Access denied.")
+    token = _token(account)
+
+    if not token:
         return
 
-    assigned = [
-        case for case in store.support_cases.values()
-        if case["assigned_staff_email"] == account["email"]
-    ]
+    try:
+        with database_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT *
+                    FROM public.internal_staff_cases(%s)
+                    """,
+                    (token,)
+                )
+
+                cases = cur.fetchall()
+
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Could not load assigned cases; "
+            "session may have expired."
+        )
+        return
 
     print("\n===== MY ASSIGNED CASES =====")
 
-    if not assigned:
+    if not cases:
         print("No cases assigned to you.")
         return
 
-    for case in assigned:
+    for index, case in enumerate(cases, 1):
+        case_id, order_id, _, _, status, _, _ = case
+
         print(
-            f"Case #{case['id']} | "
-            f"Order #{case['order_id']} | "
-            f"{case['status']}"
+            f"{index}. Case {case_id} "
+            f"| Order {order_id} "
+            f"| {status.title()}"
         )
 
     value = input(
-        "Case ID to investigate (0 to return): "
+        "Case number to investigate (0 to return): "
     ).strip()
 
     if value == "0":
         return
 
-    try:
-        case_id = int(value)
-
-    except ValueError:
-        print("Invalid case ID.")
-        return
-
-    case = store.support_cases.get(case_id)
-
-    if (
-        case is None
-        or case["assigned_staff_email"] != account["email"]
+    if not (
+        value.isdecimal()
+        and 1 <= int(value) <= len(cases)
     ):
-        print("Case not found.")
+        print("Invalid case number.")
         return
 
-    record_event(
-        store,
-        account["email"],
-        "CASE_VIEWED",
-        f"case:{case_id}"
-    )
+    (
+        case_id,
+        order_id,
+        reporter_id,
+        description,
+        status,
+        resolution,
+        created_at
+    ) = cases[int(value) - 1]
 
     print("\n===== ASSIGNED CASE DETAILS =====")
     print(f"Case ID: {case_id}")
-    print(f"Reporter: {case['reporter_email']}")
-    print(f"Category: {case['category']}")
-    print(f"Description: {case['description']}")
-    print(f"Status: {case['status']}")
+    print(f"Order ID: {order_id}")
+    print(f"Reporter ID: {reporter_id}")
+    print(f"Created: {created_at}")
+    print(f"Description: {description}")
+    print(f"Status: {status.title()}")
 
-    if case["status"] == "Open":
+    if resolution:
+        print(f"Resolution: {resolution}")
+
+    if status == "open":
         confirm = input(
-            "Mark as In Progress? (y/n): "
+            "Mark as Investigating? (y/n): "
         ).strip().lower()
 
-        if confirm == "y":
-            case["status"] = "In Progress"
+        if confirm != "y":
+            return
 
-            record_event(
-                store,
-                account["email"],
-                "CASE_STARTED",
-                f"case:{case_id}"
-            )
+        next_status = "investigating"
+        next_resolution = None
 
-            print("Case moved to In Progress.")
-
-    elif case["status"] == "In Progress":
+    elif status == "investigating":
         confirm = input(
             "Resolve this case? (y/n): "
         ).strip().lower()
@@ -119,33 +139,60 @@ def view_assigned_cases(account, store):
             return
 
         while True:
-            resolution = input(
+            next_resolution = input(
                 "Resolution (1-500 characters): "
             ).strip()
 
-            if (
-                1 <= len(resolution) <= 500
+            valid = (
+                1 <= len(next_resolution) <= 500
                 and all(
-                    ord(ch) >= 32 and ord(ch) != 127
-                    for ch in resolution
+                    ord(c) >= 32 and ord(c) != 127
+                    for c in next_resolution
                 )
-            ):
+            )
+
+            if valid:
                 break
 
             print("Enter 1-500 printable characters.")
 
-        case["resolution"] = resolution
-        case["status"] = "Resolved"
-
-        record_event(
-            store,
-            account["email"],
-            "CASE_RESOLVED",
-            f"case:{case_id}"
-        )
-
-        print("Case resolved.")
-        print("Reporter can view the resolution.")
+        next_status = "resolved"
 
     else:
-        print("This case has already been resolved.")
+        print("This case cannot be advanced.")
+        return
+
+    try:
+        with database_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT public.internal_staff_update_case(
+                        %s,
+                        %s::uuid,
+                        %s,
+                        %s
+                    )
+                    """,
+                    (
+                        token,
+                        str(case_id),
+                        next_status,
+                        next_resolution
+                    )
+                )
+
+                success = cur.fetchone()[0]
+
+    except (psycopg2.Error, RuntimeError):
+        print(
+            "Case update denied. "
+            "Check assignment, status, and session."
+        )
+        return
+
+    if success:
+        print(
+            "Case saved in Neon with status: "
+            f"{next_status.title()}."
+        )
